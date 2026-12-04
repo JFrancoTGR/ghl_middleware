@@ -18,3 +18,5 @@ require_once __DIR__ . '/checkpoint.php';
 require_once __DIR__ . '/persistence.php';
 require_once __DIR__ . '/metrics.php';
 require_once __DIR__ . '/logger.php';
+require_once __DIR__ . '/change_executor.php';
+require_once __DIR__ . '/stage_sync.php';

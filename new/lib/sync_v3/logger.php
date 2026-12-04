@@ -15,6 +15,7 @@ final class JsonlLogger
         'budget_exhausted','rate_limited','no_identifiers','identity_review_required',
         'already_aligned','changed','dry_run_planned','pending','skipped','write_error',
         'protected_status','unmapped_stage','unmapped_owner','destination_conflict',
+        'partially_applied','verification_required',
     ];
     private const STOP_REASONS = [
         'cycle_complete','batch_limit','budget_exhausted','rate_limited','priority_yield',

@@ -12,6 +12,9 @@ final class RunMetrics
         'writes_succeeded', 'writes_failed', 'identity_conflicts', 'lookup_errors',
         'rate_limit_events', 'priority_yields', 'retries_attempted', 'pending_added',
         'pending_resolved', 'cycles_completed', 'records_deferred', 'dry_run_planned',
+        'owner_checks','owners_verifiable','owners_aligned','owner_divergences','owner_source_mismatches',
+        'contact_owner_updates','opportunity_owner_updates','owner_integrity_restored','owner_integrity_pending',
+        'owner_unverifiable','owner_mapping_missing',
     ];
     private string $mode;
     private int $budget;
@@ -40,10 +43,42 @@ final class RunMetrics
     public function increment(string $name, int $amount = 1): void
     {
         if (!array_key_exists($name,$this->counts) || $amount < 1) throw new \InvalidArgumentException('invalid_metric_counter');
-        if ($this->mode === 'dry_run' && in_array($name,['changes_applied','writes_succeeded','writes_failed'],true)) throw new \LogicException('dry_run_write_metric');
+        if ($this->mode === 'dry_run' && in_array($name,['changes_applied','writes_succeeded','writes_failed','contact_owner_updates','opportunity_owner_updates','owner_integrity_restored'],true)) throw new \LogicException('dry_run_write_metric');
         if ($this->mode === 'productive' && $name === 'dry_run_planned') throw new \LogicException('productive_dry_run_metric');
         if ($amount > PHP_INT_MAX - $this->counts[$name]) throw new \OverflowException('metric_overflow');
         $this->counts[$name] += $amount;
+    }
+    // Call once per StageEngine result. Owner score uses pre-write observations;
+    // restored integrity is counted separately only after a fresh confirmation.
+    public function recordStageResult(array $r): void
+    {
+        $this->increment('records_processed');
+        if ($r['decision']==='already_aligned') $this->increment('already_aligned');
+        if ($r['operations_planned']>0) $this->increment('changes_detected');
+        if ($r['decision']==='changed' && $r['fully_synced']) $this->increment('changes_applied');
+        if ($r['operations_simulated']>0) $this->increment('dry_run_planned');
+        foreach (['writes_succeeded','writes_failed'] as $counter) if ($r[$counter]>0) $this->increment($counter,$r[$counter]);
+        if ($r['decision']==='identity_conflict') $this->increment('identity_conflicts');
+        if (in_array($r['decision'],['lookup_error','invalid_response'],true)) $this->increment('lookup_errors');
+        if (($r['http']??null)===429) $this->increment('rate_limit_events');
+        if (($r['stop_reason']??null)==='priority_yield') $this->increment('priority_yields');
+        if (!in_array($r['decision'],['already_aligned','changed','dry_run_planned','protected_status'],true)) $this->increment('records_deferred');
+        if (!$r['owner_checked']) return;
+        $this->increment('owner_checks');
+        if ($r['owner_mapping_missing']) $this->increment('owner_mapping_missing');
+        elseif ($r['owner_integrity_before']===null) $this->increment('owner_unverifiable');
+        else {
+            $this->increment('owners_verifiable');
+            $this->increment($r['owner_integrity_before']?'owners_aligned':'owner_source_mismatches');
+        }
+        if ($r['owner_pair_divergent']===true) $this->increment('owner_divergences');
+        foreach ($r['results'] as $write) {
+            if ($write['decision']!=='acknowledged') continue;
+            if ($write['action']==='contact_owner') $this->increment('contact_owner_updates');
+            if ($write['action']==='opportunity_owner') $this->increment('opportunity_owner_updates');
+        }
+        if ($r['owner_integrity_before']!==true && $r['owner_integrity_after']===true && $this->mode==='productive') $this->increment('owner_integrity_restored');
+        if ($r['owner_integrity_after']!==true) $this->increment('owner_integrity_pending');
     }
     // Reuse fetch_id for both lanes consuming the same CAPISoft GET. Aggregators
     // must deduplicate by fetch_id, not add repeated fetch metrics across lanes.
