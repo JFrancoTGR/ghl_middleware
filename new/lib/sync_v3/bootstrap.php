@@ -16,3 +16,5 @@ require_once __DIR__ . '/partition.php';
 require_once __DIR__ . '/identity_resolver.php';
 require_once __DIR__ . '/checkpoint.php';
 require_once __DIR__ . '/persistence.php';
+require_once __DIR__ . '/metrics.php';
+require_once __DIR__ . '/logger.php';
