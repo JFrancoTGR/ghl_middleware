@@ -22,3 +22,5 @@ require_once __DIR__ . '/change_executor.php';
 require_once __DIR__ . '/stage_sync.php';
 require_once __DIR__ . '/terminal_sync.php';
 require_once __DIR__ . '/priority_coordinator.php';
+require_once __DIR__ . '/lane_runner.php';
+require_once __DIR__ . '/sync_runner.php';

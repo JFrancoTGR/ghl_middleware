@@ -165,7 +165,7 @@ final class GhlClient
         try {
             $r = $this->requestRaw('PUT', $path, $payload);
         } catch (ApiFailure $e) {
-            if ($e->status === 0 && in_array($e->reason, ['budget_exhausted','shared_budget_exhausted','priority_yield','deadline','coordination_error'], true)) return $this->writeResult('deferred', $e->reason, false, 0, $e->retryAfter);
+            if ($e->status === 0 && in_array($e->reason, ['budget_exhausted','shared_budget_exhausted','priority_yield','deadline','coordination_error','day_changed'], true)) return $this->writeResult('deferred', $e->reason, false, 0, $e->retryAfter);
             if ($e->reason === 'coordination_error' && $e->status === 429) return $this->writeResult('rate_limited', $e->reason, true, 429, $e->retryAfter);
             if ($e->reason === 'cooldown_required') return $this->writeResult('rate_limited', $e->reason, false, 0, $e->retryAfter);
             if ($e->reason === 'rate_limit') return $this->writeResult('rate_limited', $e->reason, true, $e->status, $e->retryAfter);

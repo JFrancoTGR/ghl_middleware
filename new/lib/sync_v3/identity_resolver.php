@@ -176,7 +176,7 @@ final class IdentityResolver
         } catch (ApiFailure $e) {
             $decision = 'lookup_error';
             if (in_array($e->reason,['budget_exhausted','shared_budget_exhausted'],true)) $decision = 'budget_exhausted';
-            elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error'],true)) $decision = 'pending';
+            elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error','day_changed'],true)) $decision = 'pending';
             elseif ($e->status===429 || in_array($e->reason, ['rate_limit','cooldown_required'], true)) $decision = 'rate_limited';
             elseif (strpos($e->reason, 'invalid_') === 0 || strpos($e->reason, 'unexpected_') === 0) $decision = 'invalid_response';
             return $this->result($decision, ['reason'=>$e->reason, 'http'=>$e->status, 'retry_after'=>$e->retryAfter]);

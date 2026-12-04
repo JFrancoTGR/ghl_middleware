@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace SyncV3;
 
 require_once __DIR__ . '/identity_resolver.php';
+require_once __DIR__ . '/partition.php';
 require_once __DIR__ . '/change_executor.php';
 require_once __DIR__ . '/metrics.php';
 
@@ -68,7 +69,7 @@ final class StageEngine
         if (!in_array($status,['open','abandoned'],true)) throw new ApiFailure('invalid_opportunity_status');
         $c=$this->config; $stage=(int)$row['etapa_id']; $target=$c['stage_map'][$stage];
         if (!is_string($opp['pipelineStageId']??null) || $opp['pipelineStageId']==='') throw new ApiFailure('invalid_opportunity_stage');
-        $targetOwner=$c['owner_map'][(int)($row['responsable_id']??0)]??null;
+        $targetOwner=$c['owner_map'][(sourcePositiveId($row['responsable_id']??null)??0)]??null;
         [$ck,$co]=self::owner($contact,false); [$ok,$oo]=self::owner($opp,true);
         $base['owner_mapping_missing']=$targetOwner===null;
         $base['owner_pair_divergent']=$ck&&$ok ? $co!==$oo : null;
@@ -113,7 +114,7 @@ final class StageEngine
     {
         $d='lookup_error';
         if (in_array($e->reason,['budget_exhausted','shared_budget_exhausted'],true)) $d='budget_exhausted';
-        elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error'],true)) $d='pending';
+        elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error','day_changed'],true)) $d='pending';
         elseif ($e->status===429 || in_array($e->reason,['rate_limit','cooldown_required'],true)) $d='rate_limited';
         elseif (strpos($e->reason,'invalid_')===0 || strpos($e->reason,'unexpected_')===0) $d='invalid_response';
         return ['decision'=>$d,'reason'=>$e->reason,'stop_reason'=>$e->reason,'http'=>$e->status,'retry_after'=>$e->retryAfter];
@@ -128,7 +129,7 @@ final class StageEngine
     public function reconcile(array $row, ?callable $mayContinue=null): array
     {
         $r=self::base(); $c=$this->config;
-        if ((int)($row['proyecto_id']??0)!==$c['project_id'] || !isset($c['stage_map'][(int)($row['etapa_id']??0)])) return ['decision'=>'unmapped_stage']+$r;
+        if (sourcePositiveId($row['proyecto_id']??null)!==$c['project_id'] || !isset($c['stage_map'][sourcePositiveId($row['etapa_id']??null)??0])) return ['decision'=>'unmapped_stage']+$r;
         $label=$row['etapa']??null; $stage=(int)$row['etapa_id'];
         if (!is_string($label)||trim($label)===''||strlen($c['project_id'].'|'.$stage.'|'.$label)>1024||preg_match('/^[^\x00-\x1f\x7f]+$/uD',$label)!==1) return ['decision'=>'invalid_response','reason'=>'invalid_stage_label']+$r;
         $lookup=$this->resolver->resolve($row);
@@ -140,14 +141,17 @@ final class StageEngine
             $status=$opp['status']??null;
             $direct=false;
             if (!in_array($status,['won','lost'],true) && (!in_array($status,['open','abandoned'],true) || empty($opp['pipelineStageId']) ||
-                (isset($c['owner_map'][(int)($row['responsable_id']??0)]) && !self::owner($opp,true)[0]))) {
-                $opp=$this->ghl->getOpportunity($opp['id']); $direct=true;
+                (isset($c['owner_map'][(sourcePositiveId($row['responsable_id']??null)??0)]) && !self::owner($opp,true)[0]))) {
+                $opp=$this->ghl->getOpportunity($opp['id']);
+                if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');
+                $direct=true;
             }
             $p=$this->plan($row,$contact,$opp);
             // Before any PUT, recheck the opportunity directly, including its current
             // status and pipeline. Do not write based solely on an embedded snapshot.
             if (!$direct && $p['operations']) {
                 $opp=$this->ghl->getOpportunity($opp['id']);
+                if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');
                 $p=$this->plan($row,$contact,$opp);
             }
         } catch (ApiFailure $e) { return self::failure($e)+$r; }
@@ -168,6 +172,7 @@ final class StageEngine
             $contact=$this->ghl->getContact($contact['id']);
             if ($mayContinue!==null&&!$mayContinue()) { $r['stop_reason']='priority_yield'; return ['decision'=>'verification_required']+$r; }
             $opp=$this->ghl->getOpportunity($opp['id']);
+            if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');
             $after=$this->plan($row,$contact,$opp);
             $r['owner_integrity_after']=$after['owner_integrity'];
             $r['blocked']=$after['blocked'];

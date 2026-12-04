@@ -16,6 +16,7 @@ final class RunMetrics
         'contact_owner_updates','opportunity_owner_updates','owner_integrity_restored','owner_integrity_pending',
         'owner_unverifiable','owner_mapping_missing',
         'shared_budget_deferrals','cooldown_deferrals','deadline_deferrals','coordination_errors',
+        'pending_transferred_in','pending_transferred_out','pending_unclassified','day_change_deferrals',
     ];
     private string $mode;
     private int $budget;
@@ -63,7 +64,7 @@ final class RunMetrics
         if (($r['http']??null)===429) $this->increment('rate_limit_events');
         $stop=$r['stop_reason']??$r['reason']??null;
         if ($stop==='priority_yield') $this->increment('priority_yields');
-        $coordCounters=['shared_budget_exhausted'=>'shared_budget_deferrals','cooldown_required'=>'cooldown_deferrals','deadline'=>'deadline_deferrals','coordination_error'=>'coordination_errors'];
+        $coordCounters=['shared_budget_exhausted'=>'shared_budget_deferrals','cooldown_required'=>'cooldown_deferrals','deadline'=>'deadline_deferrals','coordination_error'=>'coordination_errors','day_changed'=>'day_change_deferrals'];
         if (isset($coordCounters[$stop])) $this->increment($coordCounters[$stop]);
         if (!in_array($r['decision'],['already_aligned','changed','dry_run_planned','protected_status'],true)) $this->increment('records_deferred');
     }
@@ -118,6 +119,8 @@ final class RunMetrics
         if ($count < 0 || ($oldestAgeSeconds !== null && ($oldestAgeSeconds < 0 || $count === 0))) throw new \InvalidArgumentException('invalid_pending_metrics');
         $this->pending = $count; $this->oldestPending = $oldestAgeSeconds;
     }
+    public function clearPendingMeasurement(): void
+    { $this->pending=null; $this->oldestPending=null; }
     public function setCycleDuration(int $milliseconds): void
     {
         if ($milliseconds < 0) throw new \InvalidArgumentException('invalid_cycle_duration');

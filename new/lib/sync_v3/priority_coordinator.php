@@ -169,11 +169,11 @@ final class PriorityCoordinator
         if ($this->apiLock===null||$this->poisoned) throw new ApiFailure('coordination_error');
         return $this->higher($this->priority)===null;
     }
-    public function budget(int $limit):RequestBudget
+    public function budget(int $limit, ?callable $beforeRequest=null):RequestBudget
     {
         if ($this->apiLock===null||$this->issued||$limit<1||$limit>$this->policy['window_limit']) throw new \LogicException('invalid_coordinated_budget');
         $this->issued=true;$epoch=$this->epoch;
-        return new RequestBudget($limit,function()use($epoch){$this->reserve($epoch);},function(?string $retry)use($epoch){$this->publish429($epoch,$retry);});
+        return new RequestBudget($limit,function()use($epoch,$beforeRequest){if ($beforeRequest!==null) $beforeRequest();$this->reserve($epoch);},function(?string $retry)use($epoch){$this->publish429($epoch,$retry);});
     }
     private function activeEpoch(int $epoch):void
     { if ($this->apiLock===null||$this->epoch!==$epoch||$this->poisoned) throw new ApiFailure('coordination_error'); }
