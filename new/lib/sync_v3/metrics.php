@@ -48,9 +48,8 @@ final class RunMetrics
         if ($amount > PHP_INT_MAX - $this->counts[$name]) throw new \OverflowException('metric_overflow');
         $this->counts[$name] += $amount;
     }
-    // Call once per StageEngine result. Owner score uses pre-write observations;
-    // restored integrity is counted separately only after a fresh confirmation.
-    public function recordStageResult(array $r): void
+    // Shared counters for both engines; count records independently of HTTP writes.
+    private function recordEngineResult(array $r): void
     {
         $this->increment('records_processed');
         if ($r['decision']==='already_aligned') $this->increment('already_aligned');
@@ -63,6 +62,16 @@ final class RunMetrics
         if (($r['http']??null)===429) $this->increment('rate_limit_events');
         if (($r['stop_reason']??null)==='priority_yield') $this->increment('priority_yields');
         if (!in_array($r['decision'],['already_aligned','changed','dry_run_planned','protected_status'],true)) $this->increment('records_deferred');
+    }
+    public function recordTerminalResult(array $r): void
+    {
+        $this->recordEngineResult($r);
+    }
+    // Owner score uses pre-write observations; restored integrity is counted
+    // separately only after a fresh confirmation.
+    public function recordStageResult(array $r): void
+    {
+        $this->recordEngineResult($r);
         if (!$r['owner_checked']) return;
         $this->increment('owner_checks');
         if ($r['owner_mapping_missing']) $this->increment('owner_mapping_missing');

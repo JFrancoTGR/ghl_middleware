@@ -20,3 +20,4 @@ require_once __DIR__ . '/metrics.php';
 require_once __DIR__ . '/logger.php';
 require_once __DIR__ . '/change_executor.php';
 require_once __DIR__ . '/stage_sync.php';
+require_once __DIR__ . '/terminal_sync.php';
