@@ -21,12 +21,14 @@ final class JsonlLogger
         'cycle_complete','batch_limit','budget_exhausted','rate_limited','priority_yield',
         'lock_busy','no_eligible_records','pending_only','capisoft_error','storage_error',
         'lookup_error','write_error','unexpected_error','day_changed','deadline','completed',
+        'shared_budget_exhausted','cooldown_required','coordination_error',
     ];
     private const ERROR_CODES = [
         'capisoft_error','lookup_error','invalid_response','rate_limited','write_error',
         'storage_error','configuration_error','unexpected_error','identity_conflict',
         'destination_conflict','lock_error','checkpoint_error','http_error','transport_error',
         'invalid_json','invalid_capisoft_envelope','budget_exhausted','cooldown_required',
+        'shared_budget_exhausted','coordination_error','deadline',
     ];
     private string $dir;
     private int $projectId;

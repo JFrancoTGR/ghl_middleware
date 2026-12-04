@@ -62,7 +62,7 @@ final class GhlClient
             }
             return $r;
         } catch (ApiFailure $e) {
-            if ($e->reason === 'rate_limit') $this->budget->markRateLimited();
+            if ($e->reason === 'rate_limit') $this->budget->markRateLimited($e->retryAfter);
             throw $e;
         }
     }
@@ -165,8 +165,9 @@ final class GhlClient
         try {
             $r = $this->requestRaw('PUT', $path, $payload);
         } catch (ApiFailure $e) {
-            if ($e->reason === 'budget_exhausted') return $this->writeResult('deferred', $e->reason, false);
-            if ($e->reason === 'cooldown_required') return $this->writeResult('rate_limited', $e->reason, false);
+            if ($e->status === 0 && in_array($e->reason, ['budget_exhausted','shared_budget_exhausted','priority_yield','deadline','coordination_error'], true)) return $this->writeResult('deferred', $e->reason, false, 0, $e->retryAfter);
+            if ($e->reason === 'coordination_error' && $e->status === 429) return $this->writeResult('rate_limited', $e->reason, true, 429, $e->retryAfter);
+            if ($e->reason === 'cooldown_required') return $this->writeResult('rate_limited', $e->reason, false, 0, $e->retryAfter);
             if ($e->reason === 'rate_limit') return $this->writeResult('rate_limited', $e->reason, true, $e->status, $e->retryAfter);
             if ($e->reason === 'http_error' && in_array($e->status, [400,401,403,404,422], true)) {
                 return $this->writeResult('rejected', 'http_error', true, $e->status);

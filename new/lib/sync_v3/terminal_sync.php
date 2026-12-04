@@ -49,8 +49,9 @@ final class TerminalEngine
     private static function failure(ApiFailure $e): array
     {
         $d='lookup_error';
-        if ($e->reason==='budget_exhausted') $d='budget_exhausted';
-        elseif (in_array($e->reason,['rate_limit','cooldown_required'],true)) $d='rate_limited';
+        if (in_array($e->reason,['budget_exhausted','shared_budget_exhausted'],true)) $d='budget_exhausted';
+        elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error'],true)) $d='pending';
+        elseif ($e->status===429 || in_array($e->reason,['rate_limit','cooldown_required'],true)) $d='rate_limited';
         elseif (strpos($e->reason,'invalid_')===0 || strpos($e->reason,'unexpected_')===0) $d='invalid_response';
         return ['decision'=>$d,'reason'=>$e->reason,'stop_reason'=>$e->reason,'http'=>$e->status,'retry_after'=>$e->retryAfter];
     }

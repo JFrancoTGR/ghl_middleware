@@ -15,6 +15,7 @@ final class RunMetrics
         'owner_checks','owners_verifiable','owners_aligned','owner_divergences','owner_source_mismatches',
         'contact_owner_updates','opportunity_owner_updates','owner_integrity_restored','owner_integrity_pending',
         'owner_unverifiable','owner_mapping_missing',
+        'shared_budget_deferrals','cooldown_deferrals','deadline_deferrals','coordination_errors',
     ];
     private string $mode;
     private int $budget;
@@ -60,7 +61,10 @@ final class RunMetrics
         if ($r['decision']==='identity_conflict') $this->increment('identity_conflicts');
         if (in_array($r['decision'],['lookup_error','invalid_response'],true)) $this->increment('lookup_errors');
         if (($r['http']??null)===429) $this->increment('rate_limit_events');
-        if (($r['stop_reason']??null)==='priority_yield') $this->increment('priority_yields');
+        $stop=$r['stop_reason']??$r['reason']??null;
+        if ($stop==='priority_yield') $this->increment('priority_yields');
+        $coordCounters=['shared_budget_exhausted'=>'shared_budget_deferrals','cooldown_required'=>'cooldown_deferrals','deadline'=>'deadline_deferrals','coordination_error'=>'coordination_errors'];
+        if (isset($coordCounters[$stop])) $this->increment($coordCounters[$stop]);
         if (!in_array($r['decision'],['already_aligned','changed','dry_run_planned','protected_status'],true)) $this->increment('records_deferred');
     }
     public function recordTerminalResult(array $r): void
