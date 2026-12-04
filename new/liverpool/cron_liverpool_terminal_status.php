@@ -589,6 +589,7 @@ $apiTraceBodies     = $defaultApiTraceBodies;
 $apiTraceMaxChars   = $defaultApiTraceMaxChars;
 $resolutionTrace    = $defaultResolutionTrace;
 $resolutionMaxChars = $defaultResolutionMaxChars;
+$logMode            = $defaultLogMode;
 
 $p = get_arg('proyecto_id');
 $s = get_arg('since_date');
@@ -603,6 +604,7 @@ $apiTraceBodies     = get_bool_arg('api_trace_bodies', $defaultApiTraceBodies);
 $apiTraceMaxChars   = max(100, get_int_arg('api_trace_max_chars', $defaultApiTraceMaxChars));
 $resolutionTrace    = get_bool_arg('resolution_trace', $defaultResolutionTrace);
 $resolutionMaxChars = max(200, get_int_arg('resolution_max_chars', $defaultResolutionMaxChars));
+$logMode            = normalize_log_mode(get_arg('log_mode'), $defaultLogMode);
 
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $sinceDate)) {
     echo json_encode(['ok' => false, 'error' => 'since_date inválido, usa YYYY-MM-DD']);
@@ -634,6 +636,7 @@ $GLOBALS['api_trace_max_chars']       = $apiTraceMaxChars;
 $GLOBALS['api_trace_log_file']        = $logFile;
 $GLOBALS['resolution_trace_enabled']  = $resolutionTrace;
 $GLOBALS['resolution_trace_max_chars']= $resolutionMaxChars;
+$GLOBALS['log_mode']                  = $logMode;
 
 // Terminal status has lower priority than stages.
 // Give the stage cron a short head start when Hostinger wakes both scripts in the same window.

@@ -3,7 +3,7 @@
 // CAPISoft -> GHL Terminal Status Sync (VASCONCELOS) Cron Job [V2 - batched]
 // - proyecto_id = 12 (VASCONCELOS)
 // - since_date filter by CAPISoft created_at
-// - DRY RUN default = 1 (no writes to GHL)
+// - DRY RUN default = 0 (productive writes enabled)
 // - BATCH MODE: process by blocks with checkpoint + request budget to avoid 429
 // - SHARED LOCK with stage cron to avoid overlapping writes
 // - MATCHING: normalized email(s), fallback phone, fallback opp search by contactId + pipelineId
@@ -589,6 +589,7 @@ $apiTraceBodies     = $defaultApiTraceBodies;
 $apiTraceMaxChars   = $defaultApiTraceMaxChars;
 $resolutionTrace    = $defaultResolutionTrace;
 $resolutionMaxChars = $defaultResolutionMaxChars;
+$logMode            = $defaultLogMode;
 
 $p = get_arg('proyecto_id');
 $s = get_arg('since_date');
@@ -603,6 +604,7 @@ $apiTraceBodies     = get_bool_arg('api_trace_bodies', $defaultApiTraceBodies);
 $apiTraceMaxChars   = max(100, get_int_arg('api_trace_max_chars', $defaultApiTraceMaxChars));
 $resolutionTrace    = get_bool_arg('resolution_trace', $defaultResolutionTrace);
 $resolutionMaxChars = max(200, get_int_arg('resolution_max_chars', $defaultResolutionMaxChars));
+$logMode            = normalize_log_mode(get_arg('log_mode'), $defaultLogMode);
 
 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $sinceDate)) {
     echo json_encode(['ok' => false, 'error' => 'since_date inválido, usa YYYY-MM-DD']);
@@ -624,7 +626,7 @@ if (!is_dir($logsDir))    { mkdir($logsDir, 0755, true); }
 
 $stateFile    = $storageDir . '/capisoft_state_terminal_project_' . $proyectoId . '_productive.json';
 $progressFile = $storageDir . '/capisoft_progress_terminal_project_' . $proyectoId . '_productive.json';
-$logFile      = $logsDir . '/capisoft_terminal_status_hamburgo_productive.log';
+$logFile      = $logsDir . '/capisoft_terminal_status_vasconcelos_productive.log';
 $lockFile     = $storageDir . '/capisoft_shared_project_' . $proyectoId . '.lock'; // shared with stage cron
 $lockSkipLog  = $logsDir . '/terminal_lock_skips.log';
 
@@ -634,6 +636,7 @@ $GLOBALS['api_trace_max_chars']       = $apiTraceMaxChars;
 $GLOBALS['api_trace_log_file']        = $logFile;
 $GLOBALS['resolution_trace_enabled']  = $resolutionTrace;
 $GLOBALS['resolution_trace_max_chars']= $resolutionMaxChars;
+$GLOBALS['log_mode']                  = $logMode;
 
 // Terminal status has lower priority than stages.
 // Give the stage cron a short head start when Hostinger wakes both scripts in the same window.

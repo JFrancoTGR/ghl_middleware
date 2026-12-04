@@ -3,7 +3,7 @@
 // CAPISoft -> GHL Terminal Status Sync (TABACALERA) Cron Job [V2 - batched]
 // - proyecto_id = 19 (TABACALERA)
 // - since_date filter by CAPISoft created_at
-// - DRY RUN default = 1 (no writes to GHL)
+// - DRY RUN default = 0 (productive writes enabled)
 // - BATCH MODE: process by blocks with checkpoint + request budget to avoid 429
 // - SHARED LOCK with stage cron to avoid overlapping writes
 // - MATCHING: normalized email(s), fallback phone, fallback opp search by contactId + pipelineId
