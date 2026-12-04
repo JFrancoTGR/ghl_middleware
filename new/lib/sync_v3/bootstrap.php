@@ -13,3 +13,6 @@ require_once __DIR__ . '/capisoft_client.php';
 require_once __DIR__ . '/ghl_client.php';
 require_once __DIR__ . '/request_budget.php';
 require_once __DIR__ . '/partition.php';
+require_once __DIR__ . '/identity_resolver.php';
+require_once __DIR__ . '/checkpoint.php';
+require_once __DIR__ . '/persistence.php';

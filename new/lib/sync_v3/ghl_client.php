@@ -31,6 +31,13 @@ final class GhlClient
             if (($r['json']['contacts'] ?? null) === [] && !($r['empty_arrays']['contacts'] ?? false)) {
                 throw new ApiFailure('invalid_contacts_envelope', $r['status']);
             }
+            if ($method === 'GET' && strpos($path, '/contacts/') === 0) {
+                $j = $r['json'];
+                $contact = $j['contact'] ?? ($j['data']['contact'] ?? ($j['data'] ?? $j));
+                if (is_array($contact) && ($contact['opportunities'] ?? null) === [] && !($r['empty_arrays']['contact.opportunities'] ?? false)) {
+                    throw new ApiFailure('invalid_opportunities_envelope', $r['status']);
+                }
+            }
             return $r['json'];
         } catch (ApiFailure $e) {
             if ($e->reason === 'rate_limit') $this->budget->markRateLimited();

@@ -49,6 +49,12 @@ final class HttpClient
                 $emptyArrays[$field] = is_object($shape) && isset($shape->$field) && is_array($shape->$field);
             }
         }
+        $contact = $json['contact'] ?? ($json['data']['contact'] ?? ($json['data'] ?? $json));
+        if (is_array($contact) && ($contact['opportunities'] ?? null) === []) {
+            $shape = json_decode($body);
+            $object = $shape->contact ?? ($shape->data->contact ?? ($shape->data ?? $shape));
+            $emptyArrays['contact.opportunities'] = is_object($object) && isset($object->opportunities) && is_array($object->opportunities);
+        }
         return ['json' => $json, 'empty_arrays' => $emptyArrays, 'status' => $status, 'bytes' => strlen($body),
             'elapsed_ms' => (int)round((microtime(true) - $started) * 1000)];
     }
