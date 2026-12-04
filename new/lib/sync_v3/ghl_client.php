@@ -5,23 +5,45 @@ namespace SyncV3;
 require_once __DIR__ . '/http_client.php';
 require_once __DIR__ . '/request_budget.php';
 
-// Phase 1: read-only API operations (POST /contacts/search is a lookup).
+// Read operations plus explicitly enabled, narrowly scoped reconciliation writes.
+// POST /contacts/search is a read operation. Default mode never sends a PUT.
 final class GhlClient
 {
     private HttpClient $http;
     private RequestBudget $budget;
     private string $token;
     private string $locationId;
+    private string $mode;
+    private array $writeConfig;
+    private bool $writeBlocked = false;
     private const BASE = 'https://services.leadconnectorhq.com';
     private const VERSION = '2021-07-28';
-    public function __construct(HttpClient $http, RequestBudget $budget, string $token, string $locationId)
+    public function __construct(HttpClient $http, RequestBudget $budget, string $token, string $locationId, string $mode = 'dry_run', array $writeConfig = [])
     {
+        if (!in_array($mode, ['dry_run', 'productive'], true)) throw new \InvalidArgumentException('invalid_write_mode');
+        if ($writeConfig !== []) {
+            if (($writeConfig['ghl_location_id'] ?? null) !== $locationId ||
+                !is_int($writeConfig['project_id'] ?? null) || $writeConfig['project_id'] < 1 ||
+                !self::validId($writeConfig['ghl_pipeline_id'] ?? null) ||
+                !self::validId($writeConfig['ghl_stage_field_id'] ?? null) ||
+                !is_array($writeConfig['stage_map'] ?? null) || !is_array($writeConfig['owner_map'] ?? null)) {
+                throw new \InvalidArgumentException('invalid_write_config');
+            }
+        } elseif ($mode === 'productive') {
+            throw new \InvalidArgumentException('write_config_required');
+        }
+        $this->mode = $mode;
+        $this->writeConfig = $writeConfig;
         $this->http = $http;
         $this->budget = $budget;
         $this->token = $token;
         $this->locationId = $locationId;
     }
     private function request(string $method, string $path, ?array $payload = null): array
+    {
+        return $this->requestRaw($method, $path, $payload)['json'];
+    }
+    private function requestRaw(string $method, string $path, ?array $payload = null): array
     {
         $this->budget->reserve();
         try {
@@ -38,7 +60,7 @@ final class GhlClient
                     throw new ApiFailure('invalid_opportunities_envelope', $r['status']);
                 }
             }
-            return $r['json'];
+            return $r;
         } catch (ApiFailure $e) {
             if ($e->reason === 'rate_limit') $this->budget->markRateLimited();
             throw $e;
@@ -62,5 +84,116 @@ final class GhlClient
         if (!is_array($contact) || ($contact['id'] ?? null) !== $id) throw new ApiFailure('invalid_contact_envelope');
         if (isset($contact['locationId']) && $contact['locationId'] !== $this->locationId) throw new ApiFailure('unexpected_location');
         return $contact;
+    }
+    private static function validId($value): bool
+    {
+        return is_string($value) && preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $value) === 1;
+    }
+
+    public function mode(): string { return $this->mode; }
+
+    // The embedded opportunity in GET contact may omit owner/status fields.
+    // Read the opportunity itself when the engine needs authoritative values.
+    public function getOpportunity(string $id): array
+    {
+        if (!self::validId($id)) throw new \InvalidArgumentException('invalid_opportunity_id');
+        $j = $this->request('GET', '/opportunities/' . rawurlencode($id));
+        $opp = $j['opportunity'] ?? null;
+        if (!is_array($opp) || ($opp['id'] ?? null) !== $id) throw new ApiFailure('invalid_opportunity_envelope');
+        if (isset($opp['locationId']) && $opp['locationId'] !== $this->locationId) throw new ApiFailure('unexpected_location');
+        if ($this->writeConfig !== [] && ($opp['pipelineId'] ?? null) !== $this->writeConfig['ghl_pipeline_id']) throw new ApiFailure('unexpected_pipeline');
+        return $opp;
+    }
+
+    // One logical mutation per PUT: no mixed status/stage/owner payloads.
+    // Reject anything outside the project configuration, including clear/null writes.
+    private function validateWrite(string $kind, string $id, array $payload): void
+    {
+        if ($this->writeConfig === []) throw new \LogicException('write_config_required');
+        if (!self::validId($id) || count($payload) !== 1) throw new \InvalidArgumentException('invalid_write_payload');
+        $field = array_key_first($payload);
+        $value = $payload[$field];
+        $config = $this->writeConfig;
+        if ($field === 'assignedTo' && self::validId($value) && in_array($value, $config['owner_map'], true)) return;
+        if ($kind === 'opportunity' && $field === 'status' && in_array($value, ['open','won','lost','abandoned'], true)) return;
+        if ($kind === 'opportunity' && $field === 'pipelineStageId' && self::validId($value) && in_array($value, $config['stage_map'], true)) return;
+        if ($kind === 'contact' && $field === 'customFields' && is_array($value) && isList($value) && count($value) === 1) {
+            $cf = $value[0];
+            if (is_array($cf) && count($cf) === 2 && ($cf['id'] ?? null) === $config['ghl_stage_field_id'] && is_string($cf['fieldValue'] ?? null)) {
+                $parts = explode('|', $cf['fieldValue'], 3);
+                if (count($parts) === 3 && $parts[0] === (string)$config['project_id'] &&
+                    ctype_digit($parts[1]) && isset($config['stage_map'][(int)$parts[1]]) &&
+                    $parts[1] === (string)(int)$parts[1] && trim($parts[2]) !== '' &&
+                    strlen($cf['fieldValue']) <= 1024 && preg_match('/^[^\x00-\x1f\x7f]+$/uD', $cf['fieldValue']) === 1) return;
+            }
+        }
+        throw new \InvalidArgumentException('write_field_or_value_not_allowed');
+    }
+
+    private function matchesWrite(string $kind, string $id, array $payload, array $json): bool
+    {
+        if (!empty($json['error']) || (array_key_exists('success', $json) && $json['success'] !== true)) return false;
+        $object = $json[$kind] ?? null;
+        if (!is_array($object) || ($object['id'] ?? null) !== $id ||
+            (array_key_exists('locationId', $object) && $object['locationId'] !== $this->locationId)) return false;
+        if ($kind === 'opportunity' && ($object['pipelineId'] ?? null) !== $this->writeConfig['ghl_pipeline_id']) return false;
+        $field = array_key_first($payload);
+        if ($field !== 'customFields') return ($object[$field] ?? null) === $payload[$field];
+        $fields = $object['customFields'] ?? null;
+        if (!is_array($fields) || !isList($fields)) return false;
+        $wanted = $payload[$field][0];
+        $matches = [];
+        foreach ($fields as $cf) {
+            if (!is_array($cf)) return false;
+            if (($cf['id'] ?? null) === $wanted['id']) $matches[] = $cf['value'] ?? null;
+        }
+        return count($matches) === 1 && $matches[0] === $wanted['fieldValue'];
+    }
+
+    private function writeResult(string $decision, string $reason, bool $attempted, int $http = 0, ?string $retryAfter = null): array
+    {
+        // Intentionally omit request and response bodies (may contain personal data).
+        return ['decision'=>$decision, 'reason'=>$reason, 'attempted'=>$attempted, 'http'=>$http, 'retry_after'=>$retryAfter];
+    }
+
+    private function update(string $kind, string $id, array $payload): array
+    {
+        $this->validateWrite($kind, $id, $payload);
+        if ($this->mode === 'dry_run') return $this->writeResult('simulated', 'dry_run', false);
+        if ($this->writeBlocked) return $this->writeResult('deferred', 'write_verification_required', false);
+        $path = ($kind === 'contact' ? '/contacts/' : '/opportunities/') . rawurlencode($id);
+        try {
+            $r = $this->requestRaw('PUT', $path, $payload);
+        } catch (ApiFailure $e) {
+            if ($e->reason === 'budget_exhausted') return $this->writeResult('deferred', $e->reason, false);
+            if ($e->reason === 'cooldown_required') return $this->writeResult('rate_limited', $e->reason, false);
+            if ($e->reason === 'rate_limit') return $this->writeResult('rate_limited', $e->reason, true, $e->status, $e->retryAfter);
+            if ($e->reason === 'http_error' && in_array($e->status, [400,401,403,404,422], true)) {
+                return $this->writeResult('rejected', 'http_error', true, $e->status);
+            }
+            // Timeout, unknown transport, 5xx, malformed successful response:
+            // do not retry, and prevent further writes on this client instance.
+            $this->writeBlocked = true;
+            return $this->writeResult('verification_required', $e->reason, true, $e->status);
+        } catch (\Throwable $e) {
+            // No exception text or response body exposed. Caller must stop and reconcile again.
+            $this->writeBlocked = true;
+            return $this->writeResult('verification_required', 'unexpected_write_failure', true);
+        }
+        if (!$this->matchesWrite($kind, $id, $payload, $r['json'])) {
+            $this->writeBlocked = true;
+            return $this->writeResult('verification_required', 'write_response_unconfirmed', true, $r['status']);
+        }
+        return $this->writeResult('acknowledged', 'write_acknowledged', true, $r['status']);
+    }
+
+    public function updateContact(string $id, array $payload): array
+    {
+        return $this->update('contact', $id, $payload);
+    }
+
+    public function updateOpportunity(string $id, array $payload): array
+    {
+        return $this->update('opportunity', $id, $payload);
     }
 }
