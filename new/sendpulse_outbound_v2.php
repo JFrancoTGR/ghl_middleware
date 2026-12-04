@@ -21,8 +21,8 @@ date_default_timezone_set('America/Mexico_City');
 
 require_once __DIR__ . '/bootstrap_env.php';
 
-$SP_API_KEY = env_required('SP_API_KEY');
-$GHL_TOKEN = env_required('GHL_TOKEN');
+$SP_API_KEY      = env_required('SP_API_KEY');
+$GHL_TOKEN       = env_required('GHL_TOKEN');
 $V2_LIVE_ENABLED = filter_var(
     env_optional('SP_OUTBOUND_V2_LIVE_ENABLED', '0'),
     FILTER_VALIDATE_BOOLEAN
@@ -36,7 +36,7 @@ const SP_BOT_ID                     = '699c711bc687e92ca105ad00';
 const SP_CONTACTS_ENDPOINT          = 'https://api.sendpulse.com/whatsapp/contacts';
 const SP_GET_BY_PHONE_ENDPOINT      = 'https://api.sendpulse.com/whatsapp/contacts/getByPhone';
 const SP_SEND_TEMPLATE_BY_PHONE_URL = 'https://api.sendpulse.com/whatsapp/contacts/sendTemplateByPhone';
-const SP_ASSIGN_OPERATOR_URL       = 'https://api.sendpulse.com/whatsapp/contacts/operators/assign';
+const SP_ASSIGN_OPERATOR_URL        = 'https://api.sendpulse.com/whatsapp/contacts/operators/assign';
 
 const SP_TEMPLATE_NAME = 'wa_bienvenida_correccion_1';
 const SP_TEMPLATE_LANG = 'es';
@@ -67,42 +67,42 @@ const BUSINESS_HOUR_END   = '19:00';
  * - El body usa parameter_name = proyecto_interes.
  */
 const SP_OOO_TEMPLATES_BY_PROJECT = [
-    'SENNSE JUAREZ'     => [
+    'SENNSE JUAREZ'      => [
         'template'      => 'flujo_lead_ooo_juarez',
         'project_label' => 'SENNSE JUAREZ',
         'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/080426_PDV_SENNSE_JUAREZ.pdf',
         'pdf_filename'  => '080426_PDV_SENNSE_JUAREZ.pdf',
     ],
 
-    'COVA CHILPANCINGO' => [
+    'COVA CHILPANCINGO'  => [
         'template'      => 'flujo_lead_ooo_chilpancingo',
         'project_label' => 'COVA CHILPANCINGO',
         'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/200226_PDV_COVA_CHILPANCINGO..pdf',
         'pdf_filename'  => '200226_PDV_COVA_CHILPANCINGO.pdf',
     ],
 
-    'SENNSE LIVERPOOL'  => [
+    'SENNSE LIVERPOOL'   => [
         'template'      => 'flujo_lead_ooo_liverpool',
         'project_label' => 'SENNSE LIVERPOOL',
         'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/220226_PDV_LIVERPOOL.pdf',
         'pdf_filename'  => '220226_PDV_LIVERPOOL.pdf',
     ],
 
-    'SENNSE TABACALERA' => [
+    'SENNSE TABACALERA'  => [
         'template'      => 'flujo_lead_ooo_tabacalera',
         'project_label' => 'SENNSE TABACALERA',
         'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/220226_PDV_TABACALERA.pdf',
         'pdf_filename'  => '220226_PDV_TABACALERA.pdf',
     ],
 
-    'SENNSE HAMBURGO'   => [
+    'SENNSE HAMBURGO'    => [
         'template'      => 'flujo_lead_ooo_hamburgo',
         'project_label' => 'SENNSE HAMBURGO',
         'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/240626_PDV_HAMBURGO.pdf',
         'pdf_filename'  => '240626_PDV_HAMBURGO.pdf',
     ],
 
-    'SENNSE VASCONCELOS'   => [
+    'SENNSE VASCONCELOS' => [
         'template'      => 'flujo_lead_ooo_vasconcelos',
         'project_label' => 'SENNSE VASCONCELOS',
         'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/260626_PDV_VASCONCELOS.pdf',
@@ -114,26 +114,26 @@ const SP_OOO_TEMPLATES_BY_PROJECT = [
  * Aliases defensivos para evitar fallos por acentos, nombres cortos o variaciones del payload.
  */
 const SP_PROJECT_ALIASES = [
-    'SENNSE JUAREZ'     => 'SENNSE JUAREZ',
-    'SENNSE JUÁREZ'     => 'SENNSE JUAREZ',
-    'JUAREZ'            => 'SENNSE JUAREZ',
-    'JUÁREZ'            => 'SENNSE JUAREZ',
+    'SENNSE JUAREZ'      => 'SENNSE JUAREZ',
+    'SENNSE JUÁREZ'      => 'SENNSE JUAREZ',
+    'JUAREZ'             => 'SENNSE JUAREZ',
+    'JUÁREZ'             => 'SENNSE JUAREZ',
 
-    'COVA CHILPANCINGO' => 'COVA CHILPANCINGO',
-    'CHILPANCINGO'      => 'COVA CHILPANCINGO',
+    'COVA CHILPANCINGO'  => 'COVA CHILPANCINGO',
+    'CHILPANCINGO'       => 'COVA CHILPANCINGO',
 
-    'SENNSE LIVERPOOL'  => 'SENNSE LIVERPOOL',
-    'LIVERPOOL'         => 'SENNSE LIVERPOOL',
+    'SENNSE LIVERPOOL'   => 'SENNSE LIVERPOOL',
+    'LIVERPOOL'          => 'SENNSE LIVERPOOL',
 
-    'SENNSE TABACALERA' => 'SENNSE TABACALERA',
-    'TABACALERA'        => 'SENNSE TABACALERA',
+    'SENNSE TABACALERA'  => 'SENNSE TABACALERA',
+    'TABACALERA'         => 'SENNSE TABACALERA',
 
-    'SENNSE HAMBURGO' => 'SENNSE HAMBURGO',
-    'HAMBURGO' => 'SENNSE HAMBURGO',
-    
+    'SENNSE HAMBURGO'    => 'SENNSE HAMBURGO',
+    'HAMBURGO'           => 'SENNSE HAMBURGO',
+
     'SENNSE VASCONCELOS' => 'SENNSE VASCONCELOS',
-    'VASCONCELOS' => 'SENNSE VASCONCELOS',
-]; 
+    'VASCONCELOS'        => 'SENNSE VASCONCELOS',
+];
 
 /**
  * Para evitar reactivaciones automáticas contradictorias fuera de horario,
@@ -302,8 +302,8 @@ function ghl_get_contact(string $contactId): array
     ) {
         write_log('GHL CONTACT READ FAILED status=' . $response['status'] . ' error=' . $response['error']);
         respond(502, [
-            'success' => false,
-            'message' => 'Could not read GHL contact/assignment; no SendPulse writes performed',
+            'success'    => false,
+            'message'    => 'Could not read GHL contact/assignment; no SendPulse writes performed',
             'ghl_status' => $response['status'],
         ]);
     }
@@ -380,8 +380,8 @@ function build_normal_template_payload(
         'bot_id'   => SP_BOT_ID,
         'phone'    => $phone,
         'template' => [
-            'name'     => SP_TEMPLATE_NAME,
-            'language' => [
+            'name'       => SP_TEMPLATE_NAME,
+            'language'   => [
                 'policy' => 'deterministic',
                 'code'   => SP_TEMPLATE_LANG,
             ],
@@ -530,63 +530,58 @@ try {
     }
 
     $contactId = trim((string) ($data['contact_id'] ?? ''));
-$firstName = trim((string) ($data['first_name'] ?? ''));
-$lastName  = trim((string) ($data['last_name'] ?? ''));
-$fullName  = trim((string) ($data['full_name'] ?? ''));
-$email     = trim((string) ($data['email'] ?? ''));
-$phoneRaw  = trim((string) ($data['phone'] ?? ''));
+    $firstName = trim((string) ($data['first_name'] ?? ''));
+    $lastName  = trim((string) ($data['last_name'] ?? ''));
+    $fullName  = trim((string) ($data['full_name'] ?? ''));
+    $email     = trim((string) ($data['email'] ?? ''));
+    $phoneRaw  = trim((string) ($data['phone'] ?? ''));
 
-$pipeline = trim((string) (
-    $data['pipeline_name']
-    ?? $data['customData']['pipeline_name']
-    ?? ''
-));
+    $pipeline = trim((string) (
+        $data['pipeline_name'] ?? $data['customData']['pipeline_name'] ?? ''
+    ));
 
-$proyectoInteres = trim((string) (
-    $data['customData']['proyecto_relacionado']
-    ?? $data['proyecto_relacionado']
-    ?? $data['Proyecto Relacionado']
-    ?? ''
-));
+    $proyectoInteres = trim((string) (
+        $data['customData']['proyecto_relacionado'] ?? $data['proyecto_relacionado'] ?? $data['Proyecto Relacionado'] ?? ''
+    ));
 
-$phone = normalize_phone($phoneRaw);
+    $phone = normalize_phone($phoneRaw);
 
-if ($fullName === '') {
-    $fullName = trim($firstName . ' ' . $lastName);
-}
+    if ($fullName === '') {
+        $fullName = trim($firstName . ' ' . $lastName);
+    }
 
-if ($firstName === '') {
-    $firstName = explode(' ', $fullName)[0] ?? '';
-}
+    if ($firstName === '') {
+        $firstName = explode(' ', $fullName)[0] ?? '';
+    }
 
-if ($contactId === '') {
-    write_log('VALIDATION ERROR: Missing contact_id');
+    if ($contactId === '') {
+        write_log('VALIDATION ERROR: Missing contact_id');
 
-    respond(422, [
-        'success' => false,
-        'message' => 'Missing contact_id',
-    ]);
-}
+        respond(422, [
+            'success' => false,
+            'message' => 'Missing contact_id',
+        ]);
+    }
 
-if ($phone === '') {
-    write_log("VALIDATION ERROR: Missing phone contact_id={$contactId}");
+    if ($phone === '') {
+        write_log("VALIDATION ERROR: Missing phone contact_id={$contactId}");
 
-    respond(422, [
-        'success'    => false,
-        'message'    => 'Phone is required',
-        'contact_id' => $contactId,
-    ]);
-}
+        respond(422, [
+            'success'    => false,
+            'message'    => 'Phone is required',
+            'contact_id' => $contactId,
+        ]);
+    }
 
-if ($proyectoInteres === '') {
-    write_log("VALIDATION ERROR: Missing proyecto relacionado contact_id={$contactId}");
+    if ($proyectoInteres === '') {
+        write_log("VALIDATION ERROR: Missing proyecto relacionado contact_id={$contactId}");
 
-    respond(422, [
-        'success'    => false,
-        'message'    => 'Proyecto relacionado is required',
-        'contact_id' => $contactId,
-    ]);
-}
+        respond(422, [
+            'success'    => false,
+            'message'    => 'Proyecto relacionado is required',
+            'contact_id' => $contactId,
+        ]);
+    }
 
     /*
     |--------------------------------------------------------------------------
@@ -595,7 +590,7 @@ if ($proyectoInteres === '') {
     | Si no existe asignación o no está mapeada, no crear contacto ni enviar WA.
     */
     $ghlContact = ghl_get_contact($contactId);
-    $advisor = resolve_assigned_advisor($ghlContact);
+    $advisor    = resolve_assigned_advisor($ghlContact);
     write_log(
         'GHL OWNER RESOLVED ghl_contact_id=' . $contactId .
         ' ghl_user_id=' . $advisor['ghl_user_id'] .
@@ -655,9 +650,42 @@ if ($proyectoInteres === '') {
 
     $spContact = sp_request('POST', SP_CONTACTS_ENDPOINT, $contactPayload);
 
+    $spResponseDetail = '';
+
+    if ($spContact['status'] < 200 || $spContact['status'] >= 300) {
+
+        $spResponseDetail = (string) ($spContact['body'] ?? '');
+
+        foreach ([$phone, ltrim($phone, '+'), $contactId] as $sensitive) {
+            if ($sensitive !== '') {
+                $spResponseDetail = str_replace(
+                    $sensitive,
+                    '[REDACTED]',
+                    $spResponseDetail
+                );
+            }
+        }
+
+        $spResponseDetail = preg_replace(
+            '/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i',
+            '[EMAIL_REDACTED]',
+            $spResponseDetail
+        ) ?? $spResponseDetail;
+
+        $spResponseDetail = preg_replace(
+            '/\+?\d{10,15}/',
+            '[PHONE_REDACTED]',
+            $spResponseDetail
+        ) ?? $spResponseDetail;
+
+        $spResponseDetail = substr($spResponseDetail, 0, 1200);
+    }
+
     write_log(
         'CONTACT RESPONSE status=' . $spContact['status'] .
-        ' error=' . $spContact['error']
+        ' contact_id=' . $contactId .
+        ' error=' . $spContact['error'] .
+        ($spResponseDetail !== '' ? ' response=' . $spResponseDetail : '')
     );
 
     $subscriberCreated = ($spContact['status'] >= 200 && $spContact['status'] < 300);
@@ -665,8 +693,8 @@ if ($proyectoInteres === '') {
 
     if ($spContact['status'] >= 500 || $spContact['status'] === 0) {
         respond(502, [
-            'success' => false,
-            'message' => 'SendPulse contact operation unavailable',
+            'success'   => false,
+            'message'   => 'SendPulse contact operation unavailable',
             'sp_status' => $spContact['status'],
         ]);
     }
@@ -679,9 +707,7 @@ if ($proyectoInteres === '') {
         $verifyResp = sp_request('GET', $verifyUrl);
         write_log('VERIFY RESPONSE status=' . $verifyResp['status']);
 
-        $spSubscriberId = $verifyResp['decoded']['data']['id']
-            ?? $verifyResp['decoded']['id']
-            ?? null;
+        $spSubscriberId = $verifyResp['decoded']['data']['id'] ?? $verifyResp['decoded']['id'] ?? null;
 
         if (! $spSubscriberId) {
             respond(502, [
@@ -712,12 +738,12 @@ if ($proyectoInteres === '') {
     );
     if (! api_bool_success($assignResp)) {
         respond(502, [
-            'success' => false,
-            'message' => 'SendPulse operator assignment failed; template was not sent',
-            'contact_id' => $contactId,
+            'success'          => false,
+            'message'          => 'SendPulse operator assignment failed; template was not sent',
+            'contact_id'       => $contactId,
             'sp_subscriber_id' => $spSubscriberId,
-            'sp_status' => $assignResp['status'],
-            'sp_response' => $assignResp['decoded'],
+            'sp_status'        => $assignResp['status'],
+            'sp_response'      => $assignResp['decoded'],
         ]);
     }
 
@@ -838,7 +864,7 @@ if ($proyectoInteres === '') {
         'template_name'       => $templateName,
         'ghl_assigned_to'     => $advisor['ghl_user_id'],
         'advisor_name'        => $advisor['name'],
-        'sp_operator_id'     => $advisor['operator_id'],
+        'sp_operator_id'      => $advisor['operator_id'],
         'operator_assigned'   => true,
         'queued_reactivation' => $shouldQueueReactivation,
         'business_context'    => $businessContext,
