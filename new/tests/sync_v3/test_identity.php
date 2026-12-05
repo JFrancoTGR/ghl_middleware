@@ -54,6 +54,32 @@ foreach ([row(2,'b@example.invalid','+525599998888',['clave'=>'1','created_at'=>
 }
 $d=row(9,'bad','bad');[$r,$calls]=runCase($d,[$d],[]);check($r['decision']==='no_identifiers' && !$calls,'missing usable identifiers');
 $d=row(9,implode(',',array_map(static function($i){return 'mock'.$i.'@example.invalid';},range(1,9))),'');[$r,$calls]=runCase($d,[$d],[]);check($r['decision']==='identity_review_required' && !$calls,'bounded candidate fanout');
+// QA-7B observed contract: search has opportunities, direct contact GET does not.
+$observedSearch=[200,'{"contacts":[{"id":"c1","locationId":"loc","assignedTo":"old","opportunities":[{"pipelineId":"pipeline","id":"o1","monetaryValue":0,"pipelineStageId":"s1","status":"open"}]}],"total":1,"traceId":"mock-trace"}'];
+$observedGet=[200,'{"contact":{"id":"c1","locationId":"loc","assignedTo":"fresh","customFields":[{"id":"cf","value":"1|1|Asignado"}]}}'];
+[$r,$calls,$used]=runCase($a,[$a],[$observedSearch,$observedGet]);
+check($r['decision']==='resolved'&&$r['opportunity']['id']==='o1'&&$r['contact']['assignedTo']==='fresh'&&$used===2,'real split search and contact GET contract');
+check($r['contact']['customFields'][0]['value']==='1|1|Asignado'&&!array_key_exists('assignedTo',$r['opportunity']),'missing embedded opportunity owner remains unknown');
+[$r,$calls]=runCase($a,[$a],[$none,$observedSearch,$observedGet]);
+check($r['decision']==='resolved'&&$r['matched_by']==='phone'&&count($calls)===3,'split contract phone fallback');
+foreach (['{}','null','{"0":{"id":"o1","pipelineId":"pipeline"}}','[{"pipelineId":"pipeline"}]','[{"id":"o1","pipelineId":"pipeline","contactId":"c2"}]'] as $malformed) {
+    [$r,$calls]=runCase($a,[$a],[[200,'{"contacts":[{"id":"c1","opportunities":'.$malformed.'}],"total":1}'],$observedGet]);
+    check($r['decision']==='invalid_response'&&count($calls)===1,'malformed search inventory fails closed');
+}
+[$r]=runCase($a,[$a],[[200,'{"contacts":[{"id":"c1","opportunities":[]}],"total":1}'],$observedGet]);
+check($r['decision']==='opportunity_not_found','explicit empty search inventory is valid');
+[$r]=runCase($a,[$a],[[200,'{"contacts":[{"id":"c1","opportunities":[{"id":"o1","pipelineId":"pipeline"},{"id":"o2","pipelineId":"pipeline"}]}]}'],$observedGet]);
+check($r['decision']==='ambiguous_opportunity','multiple target opportunities in search block');
+[$r]=runCase($a,[$a],[[200,'{"contacts":[{"id":"c1","opportunities":[{"id":"o2","pipelineId":"other"}]}]}'],$observedGet]);
+check($r['decision']==='opportunity_not_found','foreign pipeline in search is not selected');
+[$r]=runCase($a,[$a],[$observedSearch,[200,'{"contact":{"id":"c1","opportunities":{}}}']]);
+check($r['decision']==='invalid_response','valid search does not mask malformed direct inventory');
+[$r]=runCase($a,[$a],[$observedSearch,$contact]);
+check($r['decision']==='invalid_response'&&$r['reason']==='unexpected_opportunity_inventory','different direct and search inventory blocks');
+[$r]=runCase($c,[$c],[$observedSearch,[200,'{"contacts":[{"id":"c1","opportunities":[{"id":"o2","pipelineId":"pipeline"}]}]}'],$observedGet]);
+check($r['decision']==='invalid_response'&&$r['reason']==='unexpected_opportunity_inventory','different search candidates inventory blocks');
+[$r]=runCase($c,[$c],[$observedSearch,$unique,$observedGet]);
+check($r['decision']==='resolved'&&$r['opportunity']['id']==='o1','missing later search inventory does not discard available inventory');
 if (isset($argv[1])) {
     $j=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);
     $rows=$j['data']; $index=new IdentityIndex(1,$rows); $counts=['all'=>count($rows),'within_period'=>0,'identity_conflict_within_period'=>0,'signals'=>[]];

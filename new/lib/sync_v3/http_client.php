@@ -49,8 +49,18 @@ final class HttpClient
                 $emptyArrays[$field] = is_object($shape) && isset($shape->$field) && is_array($shape->$field);
             }
         }
+        // Search returns embedded opportunities; retain array shape even for {}.
+        if (isset($json['contacts']) && is_array($json['contacts'])) {
+            $shape = json_decode($body);
+            foreach ($json['contacts'] as $i => $row) {
+                if (is_array($row) && array_key_exists('opportunities', $row)) {
+                    $item = is_array($shape->contacts ?? null) ? ($shape->contacts[$i] ?? null) : null;
+                    $emptyArrays['contacts.' . $i . '.opportunities'] = is_object($item) && is_array($item->opportunities ?? null);
+                }
+            }
+        }
         $contact = $json['contact'] ?? ($json['data']['contact'] ?? ($json['data'] ?? $json));
-        if (is_array($contact) && ($contact['opportunities'] ?? null) === []) {
+        if (is_array($contact) && array_key_exists('opportunities', $contact)) {
             $shape = json_decode($body);
             $object = $shape->contact ?? ($shape->data->contact ?? ($shape->data ?? $shape));
             $emptyArrays['contact.opportunities'] = is_object($object) && isset($object->opportunities) && is_array($object->opportunities);

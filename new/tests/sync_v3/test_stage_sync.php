@@ -13,16 +13,23 @@ final class FakeCRM {
     public array $contact=['id'=>'c1','locationId'=>'loc','assignedTo'=>'A','customFields'=>[['id'=>'cf','value'=>'1|2|Seguimiento']]];
     public array $opp=['id'=>'o1','contactId'=>'c1','pipelineId'=>'pipe','locationId'=>'loc','status'=>'open','pipelineStageId'=>'s2','assignedTo'=>'A'];
     public array $other=[]; public array $calls=[]; public array $puts=[];
-    public bool $hideOwner=false; public bool $ambiguous=false; public $fault=null;
+    public bool $hideOwner=false; public bool $ambiguous=false; public bool $splitContract=false; public $fault=null;
     public function __invoke($method,$url,$headers,$body) {
         $payload=$body===null?null:json_decode($body,true,512,JSON_THROW_ON_ERROR);
         $this->calls[]=[$method,$url,$payload];
         if ($method==='PUT') $this->puts[]=[$url,$payload];
         if ($this->fault!==null && ($r=($this->fault)($this,$method,$url,$payload))!==null) return $r;
-        if ($method==='POST') return reply(200,['contacts'=>$this->ambiguous?[['id'=>'c1'],['id'=>'c2']]:[['id'=>'c1']]]);
+        if ($method==='POST') {
+            if ($this->splitContract) {
+                $o=$this->opp;unset($o['assignedTo'],$o['assignedUserId'],$o['contactId'],$o['locationId']);
+                return reply(200,['contacts'=>[$this->contact+['opportunities'=>array_merge([$o],$this->other)]],'total'=>1,'traceId'=>'mock-trace']);
+            }
+            return reply(200,['contacts'=>$this->ambiguous?[['id'=>'c1'],['id'=>'c2']]:[['id'=>'c1']]]);
+        }
         $isContact=strpos($url,'/contacts/')!==false;
         if ($method==='GET') {
             if (!$isContact) return reply(200,['opportunity'=>$this->opp]);
+            if ($this->splitContract) return reply(200,['contact'=>$this->contact]);
             $o=$this->opp;if ($this->hideOwner) unset($o['assignedTo'],$o['assignedUserId']);
             return reply(200,['contact'=>$this->contact+['opportunities'=>array_merge([$o],$this->other)]]);
         }
@@ -85,4 +92,25 @@ $f=new FakeCRM();$f->opp['assignedTo']='B';$f->fault=static function($f,$method,
 $f=new FakeCRM();$f->contact['assignedTo']='B';$f->fault=static function($f,$method,$url,$payload){if($method==='GET'&&strpos($url,'/opportunities/')!==false){$f->opp['status']='won';return reply(200,['opportunity'=>$f->opp]);}return null;};[$r]=runStage($f,$row);check($r['decision']==='protected_status'&&!$f->puts,'prewrite authoritative status protects newly won opportunity');
 $f=new FakeCRM();$f->other=[['id'=>'o2','pipelineId'=>'other','status'=>'abandoned','assignedTo'=>'B']];[$r]=runStage($f,$row);check($r['decision']==='pending'&&in_array('shared_contact_review',$r['blocked'],true)&&!$f->puts,'shared owner disagreement flagged even when current pair aligned');
 $f=new FakeCRM();$f->opp['assignedTo']='B';[$r,$used]=runStage($f,$row,2);check($r['decision']==='budget_exhausted'&&!$f->puts&&$used===2,'budget before authoritative prewrite GET prevents mutation');
+// Reproduce real API shapes in both initial planning and post-write verification.
+$f=new FakeCRM();$f->splitContract=true;[$r,$used]=runStage($f,$row,17,'dry_run');
+check($r['decision']==='already_aligned'&&$r['fully_synced']&&$used===3&&!$f->puts,'split contract aligned stage requires authoritative opportunity GET');
+$f=new FakeCRM();$f->splitContract=true;$f->opp['assignedTo']='B';[$r,$used]=runStage($f,$row,17,'dry_run');
+check($r['decision']==='dry_run_planned'&&$r['operations_simulated']===1&&$used===3&&!$f->puts,'split contract dry run simulates owner update only');
+$f=new FakeCRM();$f->splitContract=true;$f->opp['assignedTo']='B';[$r,$used]=runStage($f,$row,17);
+check($r['decision']==='changed'&&$r['fully_synced']&&$used===7&&fields($f)===['assignedTo'],'split contract post-write verifies fresh contact inventory and opportunity');
+check(array_column($f->calls,0)===['POST','GET','GET','PUT','GET','POST','GET'],'split contract exact request sequence');
+$f=new FakeCRM();$f->splitContract=true;$f->opp['assignedTo']='B';[$r,$used]=runStage($f,$row,6);
+check($r['decision']==='verification_required'&&!$r['fully_synced']&&$r['stop_reason']==='budget_exhausted'&&$used===6&&count($f->puts)===1,'split contract verification budget remains bounded');
+$f=new FakeCRM();$f->splitContract=true;$f->opp['assignedTo']='B';
+$f->fault=static function($f,$method){if($method==='POST'&&$f->puts)return reply(200,['contacts'=>[['id'=>'c2','opportunities'=>[]]],'total'=>1]);return null;};
+[$r]=runStage($f,$row);check($r['decision']==='verification_required'&&!$r['fully_synced']&&count($f->puts)===1,'split contract verification refuses changed contact identity');
+$f=new FakeCRM();$f->splitContract=true;$f->other=[['id'=>'o2','pipelineId'=>'other','status'=>'open']];$f->contact['assignedTo']='B';$f->contact['customFields']=[];
+[$r,$used]=runStage($f,$row);check($r['decision']==='pending'&&!$f->puts&&in_array('shared_contact_owner',$r['blocked'],true)&&in_array('shared_contact_stage_field',$r['blocked'],true)&&$used===3,'split contract preserves shared-contact safety');
+$f=new FakeCRM();$f->splitContract=true;$f->other=[['id'=>'o2','pipelineId'=>'pipe','status'=>'open']];[$r,$used]=runStage($f,$row);
+check($r['decision']==='ambiguous_opportunity'&&!$f->puts&&$used===2,'split contract ambiguous target blocks before opportunity GET');
+$f=new FakeCRM();$f->splitContract=true;$f->opp['status']='abandoned';$f->opp['pipelineStageId']='s1';$f->opp['assignedTo']='B';$f->contact['assignedTo']='B';$f->contact['customFields']=[];
+$many=array_replace($row,['emails'=>implode(';',array_map(static function($i){return 'mock'.$i.'@example.invalid';},range(1,8)))]);
+[$r,$used]=runStage($f,$many,17);check($r['decision']==='verification_required'&&$r['stop_reason']==='budget_exhausted'&&$used===17&&count($f->puts)===5&&!$r['fully_synced'],'split contract worst case respects existing historical ceiling');
+$f->puts=[];[$r,$used]=runStage($f,$many,17);check($r['decision']==='already_aligned'&&$used===10&&!$f->puts,'split contract next pass verifies without repeated writes');
 echo 'ALL STAGE TESTS PASSED',PHP_EOL;

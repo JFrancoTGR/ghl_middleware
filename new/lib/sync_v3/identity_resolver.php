@@ -117,9 +117,57 @@ final class IdentityResolver
         return ['decision'=>$decision] + $extra;
     }
 
+    // A missing inventory is unknown, never equivalent to an empty list.
+    private function inventory(array $contact): ?array
+    {
+        if (!array_key_exists('opportunities',$contact)) return null;
+        $list=$contact['opportunities'];
+        if (!is_array($list)||!isList($list)) throw new ApiFailure('invalid_opportunities_envelope');
+        $seen=[];
+        foreach ($list as $opp) {
+            if (!is_array($opp)||!is_string($opp['id']??null)||!preg_match('/^[A-Za-z0-9_-]{1,128}$/D',$opp['id'])||
+                !is_string($opp['pipelineId']??null)||!preg_match('/^[A-Za-z0-9_-]{1,128}$/D',$opp['pipelineId'])) throw new ApiFailure('invalid_opportunity_row');
+            if (isset($seen[$opp['id']])) throw new ApiFailure('invalid_opportunity_row');
+            $seen[$opp['id']]=true;
+            if (array_key_exists('contactId',$opp)&&$opp['contactId']!==$contact['id']) throw new ApiFailure('unexpected_opportunity_contact');
+            if (array_key_exists('locationId',$opp)&&$opp['locationId']!==$this->locationId) throw new ApiFailure('unexpected_location');
+        }
+        return $list;
+    }
+    private function assertSameInventory(array $a,array $b): void
+    {
+        $keys=static function(array $list): array {
+            $out=[];foreach ($list as $o) $out[$o['id']]=$o['pipelineId'];ksort($out,SORT_STRING);return $out;
+        };
+        if ($keys($a)!==$keys($b)) throw new ApiFailure('unexpected_opportunity_inventory');
+    }
+    // Direct GET supplies current contact fields. Search supplies opportunities
+    // if GET omits them. Never replace a malformed inventory or merge conflicts.
+    private function combine(array $direct,array $search): array
+    {
+        if ($direct['id']!==$search['id']) throw new ApiFailure('unexpected_contact');
+        $a=$this->inventory($direct);$b=$this->inventory($search);
+        if ($a!==null&&$b!==null) $this->assertSameInventory($a,$b);
+        if ($a===null&&$b===null) throw new ApiFailure('invalid_opportunities_envelope');
+        $direct['opportunities']=$a??$b;
+        return $direct;
+    }
+    // Refresh the inventory after a mutation if direct GET omits it. Use a
+    // previously successful source identifier; require the same unique contact.
+    public function refreshContact(array $lookup, ?callable $mayContinue=null): array
+    {
+        $id=$lookup['contact']['id'];
+        $direct=$this->ghl->getContact($id);
+        if ($this->inventory($direct)!==null) return $direct;
+        if ($mayContinue!==null&&!$mayContinue()) throw new ApiFailure('priority_yield');
+        $match=$this->search($lookup['matched_by'],[$lookup['matched_value']]);
+        if ($match['ambiguous']||count($match['contacts'])!==1||$match['contacts'][0]['id']!==$id) throw new ApiFailure('unexpected_contact');
+        return $this->combine($direct,$match['contacts'][0]);
+    }
+
     private function search(string $field, array $values): array
     {
-        $found = [];
+        $found = []; $matchedValue=null;
         foreach ($values as $value) {
             $j = $this->ghl->searchContacts($field, $value);
             $contacts = $j['contacts'];
@@ -134,11 +182,17 @@ final class IdentityResolver
             foreach ($contacts as $contact) {
                 if (!is_string($contact['id']) || trim($contact['id']) === '') throw new ApiFailure('invalid_contact_row');
                 if (isset($contact['locationId']) && $contact['locationId'] !== $this->locationId) throw new ApiFailure('unexpected_location');
-                $found[$contact['id']] = true;
+                $id=$contact['id'];$list=$this->inventory($contact);
+                if (isset($found[$id])) {
+                    $previous=$this->inventory($found[$id]);
+                    if ($previous!==null&&$list!==null) $this->assertSameInventory($previous,$list);
+                    if ($list===null&&$previous!==null) continue;
+                }
+                $found[$id]=$contact; $matchedValue=$value;
                 if (count($found) > 1) return ['ambiguous'=>true, 'contacts'=>[]];
             }
         }
-        return ['ambiguous'=>false, 'contacts'=>array_keys($found)];
+        return ['ambiguous'=>false, 'contacts'=>array_values($found), 'matched_value'=>$matchedValue];
     }
 
     public function resolve(array $row): array
@@ -161,18 +215,15 @@ final class IdentityResolver
             }
             if ($match['ambiguous']) return $this->result('ambiguous_contact');
             if (!$match['contacts']) return $this->result('contact_not_found');
-            $contact = $this->ghl->getContact((string)$match['contacts'][0]);
-            if (!isset($contact['opportunities']) || !is_array($contact['opportunities']) || !isList($contact['opportunities'])) throw new ApiFailure('invalid_opportunities_envelope');
-            $opps = [];
+            $search=$match['contacts'][0];
+            $contact=$this->combine($this->ghl->getContact($search['id']),$search);
+            $opps=[];
             foreach ($contact['opportunities'] as $opp) {
-                if (!is_array($opp) || !isset($opp['pipelineId'], $opp['id']) || !is_string($opp['pipelineId']) || !is_string($opp['id']) || $opp['id'] === '') throw new ApiFailure('invalid_opportunity_row');
-                if ($opp['pipelineId'] !== $this->pipelineId) continue;
-                if (isset($opp['contactId']) && $opp['contactId'] !== $contact['id']) throw new ApiFailure('unexpected_opportunity_contact');
-                $opps[] = $opp;
+                if ($opp['pipelineId']===$this->pipelineId) $opps[]=$opp;
             }
             if (count($opps) > 1) return $this->result('ambiguous_opportunity');
             if (!$opps) return $this->result('opportunity_not_found');
-            return $this->result('resolved', ['matched_by'=>$matchedBy, 'contact'=>$contact, 'opportunity'=>$opps[0]]);
+            return $this->result('resolved', ['matched_by'=>$matchedBy, 'matched_value'=>$match['matched_value'], 'contact'=>$contact, 'opportunity'=>$opps[0]]);
         } catch (ApiFailure $e) {
             $decision = 'lookup_error';
             if (in_array($e->reason,['budget_exhausted','shared_budget_exhausted'],true)) $decision = 'budget_exhausted';

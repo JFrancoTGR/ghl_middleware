@@ -12,7 +12,7 @@ final class TerminalCRM {
     public array $contact=['id'=>'c1','locationId'=>'loc','assignedTo'=>'B','customFields'=>[['id'=>'cf','value'=>'1|2|Seguimiento']]];
     public array $opp=['id'=>'o1','contactId'=>'c1','pipelineId'=>'pipe','locationId'=>'loc','status'=>'open','pipelineStageId'=>'s2','assignedTo'=>'B'];
     public array $other=[]; public array $calls=[]; public array $puts=[];
-    public bool $ambiguous=false; public bool $missing=false; public bool $hideStatus=false;
+    public bool $ambiguous=false; public bool $missing=false; public bool $hideStatus=false; public bool $splitContract=false;
     public $fault=null;
     public function __invoke($method,$url,$headers,$body) {
         $p=$body===null?null:json_decode($body,true,512,JSON_THROW_ON_ERROR);
@@ -23,9 +23,16 @@ final class TerminalCRM {
             $this->puts[]=$p;
         }
         if ($this->fault!==null&&($r=($this->fault)($this,$method,$url,$p))!==null) return $r;
-        if ($method==='POST') return reply(200,['contacts'=>$this->missing?[]:($this->ambiguous?[['id'=>'c1'],['id'=>'c2']]:[['id'=>'c1']])]);
+        if ($method==='POST') {
+            if ($this->splitContract) {
+                $o=$this->opp;unset($o['assignedTo'],$o['contactId'],$o['locationId']);
+                return reply(200,['contacts'=>[$this->contact+['opportunities'=>array_merge([$o],$this->other)]],'total'=>1]);
+            }
+            return reply(200,['contacts'=>$this->missing?[]:($this->ambiguous?[['id'=>'c1'],['id'=>'c2']]:[['id'=>'c1']])]);
+        }
         if ($method==='GET') {
             if (strpos($url,'/contacts/')===false) return reply(200,['opportunity'=>$this->opp]);
+            if ($this->splitContract) return reply(200,['contact'=>$this->contact]);
             $o=$this->opp; if ($this->hideStatus) unset($o['status']);
             return reply(200,['contact'=>$this->contact+['opportunities'=>array_merge([$o],$this->other)]]);
         }
@@ -87,4 +94,12 @@ foreach ([1,2,3,4] as $stop) {
     $f=new TerminalCRM();$n=0;[$r,$used,$m]=runTerminal($f,$row,10,'productive',static function()use(&$n,$stop){return ++$n<$stop;});
     check(!$r['fully_synced']&&$r['stop_reason']==='priority_yield'&&$m['priority_yields']===1&&count($f->puts)===($stop===4?1:0),'priority yield boundary '.$stop);
 }
+$f=new TerminalCRM();$f->splitContract=true;$f->opp['status']='won';[$r,$used]=runTerminal($f,$row,12,'dry_run');
+check($r['decision']==='already_aligned'&&$r['fully_synced']&&$used===2&&!$f->puts,'split contract aligned terminal uses lookup only');
+$f=new TerminalCRM();$f->splitContract=true;[$r,$used]=runTerminal($f,$row,12,'dry_run');
+check($r['decision']==='dry_run_planned'&&$r['operations_simulated']===1&&$used===3&&!$f->puts,'split contract terminal simulation validates direct opportunity');
+$f=new TerminalCRM();$f->splitContract=true;[$r,$used]=runTerminal($f,$row,12);
+check($r['decision']==='changed'&&$r['fully_synced']&&$used===5&&$f->puts===[['status'=>'won']],'split contract terminal verifies status only');
+$f=new TerminalCRM();$f->splitContract=true;$f->fault=static function($f,$method,$url){if($method==='GET'&&strpos($url,'/opportunities/')!==false)return reply(200,['opportunity'=>array_replace($f->opp,['contactId'=>'other'])]);return null;};[$r]=runTerminal($f,$row);
+check($r['decision']==='invalid_response'&&!$f->puts,'split contract terminal rejects mismatched contact');
 echo 'ALL TERMINAL TESTS PASSED',PHP_EOL;

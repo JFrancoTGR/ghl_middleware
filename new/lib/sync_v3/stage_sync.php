@@ -169,7 +169,7 @@ final class StageEngine
         // owner/status as side effects. Read BOTH objects again before declaring success.
         try {
             if ($mayContinue!==null&&!$mayContinue()) { $r['stop_reason']='priority_yield'; return ['decision'=>'verification_required']+$r; }
-            $contact=$this->ghl->getContact($contact['id']);
+            $contact=$this->resolver->refreshContact($lookup,$mayContinue);
             if ($mayContinue!==null&&!$mayContinue()) { $r['stop_reason']='priority_yield'; return ['decision'=>'verification_required']+$r; }
             $opp=$this->ghl->getOpportunity($opp['id']);
             if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');

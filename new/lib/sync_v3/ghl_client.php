@@ -53,10 +53,19 @@ final class GhlClient
             if (($r['json']['contacts'] ?? null) === [] && !($r['empty_arrays']['contacts'] ?? false)) {
                 throw new ApiFailure('invalid_contacts_envelope', $r['status']);
             }
+            if ($method === 'POST' && $path === '/contacts/search' && is_array($r['json']['contacts'] ?? null)) {
+                foreach ($r['json']['contacts'] as $i => $row) {
+                    if (is_array($row) && array_key_exists('opportunities', $row) &&
+                        (!($r['empty_arrays']['contacts.' . $i . '.opportunities'] ?? false) || !isList($row['opportunities']))) {
+                        throw new ApiFailure('invalid_opportunities_envelope', $r['status']);
+                    }
+                }
+            }
             if ($method === 'GET' && strpos($path, '/contacts/') === 0) {
                 $j = $r['json'];
                 $contact = $j['contact'] ?? ($j['data']['contact'] ?? ($j['data'] ?? $j));
-                if (is_array($contact) && ($contact['opportunities'] ?? null) === [] && !($r['empty_arrays']['contact.opportunities'] ?? false)) {
+                if (is_array($contact) && array_key_exists('opportunities', $contact) &&
+                    (!($r['empty_arrays']['contact.opportunities'] ?? false) || !isList($contact['opportunities']))) {
                     throw new ApiFailure('invalid_opportunities_envelope', $r['status']);
                 }
             }
