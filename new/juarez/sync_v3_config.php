@@ -2,6 +2,7 @@
 declare (strict_types = 1);
 
 return array_replace(require dirname(__DIR__) . '/lib/sync_v3/defaults.php', [
+    'productive_enabled' => true,
     'project_id'         => 1,
     'ghl_location_id'    => '2cOAVW7auz2agTWyCnxF',
     'ghl_pipeline_id'    => 'RoLbh8p7EVEykLlVL2IB',
@@ -14,7 +15,7 @@ return array_replace(require dirname(__DIR__) . '/lib/sync_v3/defaults.php', [
         2   => '9497216f-5867-43f8-aafe-0c8e7b0596f5',
         243 => 'f86da8db-8e49-42a4-b4ac-291257270acb',
     ],
-    
+
     'terminal_map'       => [
         4 => 'won',
         5 => 'lost',
