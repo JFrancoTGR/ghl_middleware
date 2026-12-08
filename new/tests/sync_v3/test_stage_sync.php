@@ -62,7 +62,32 @@ foreach ([['B','A',1,true],['A','B',1,true],['B','B',2,false],['B','C',2,true],[
 }
 $f=new FakeCRM();$f->hideOwner=true;[$r,$used]=runStage($f,$row);check($r['fully_synced']&&$used===3&&!$f->puts,'missing embedded owner reads direct without PUT');
 $f=new FakeCRM();$f->hideOwner=true;$f->opp['assignedTo']='B';[$r,$used]=runStage($f,$row);check($r['fully_synced']&&$used===6&&fields($f)===['assignedTo'],'direct owner mismatch corrected');
-$f=new FakeCRM();unset($f->opp['assignedTo']);[$r,$used,$m]=runStage($f,$row);check($r['decision']==='pending'&&in_array('opportunity_owner_unverifiable',$r['blocked'],true)&&!$f->puts&&$m['owner_unverifiable']===1,'unreadable direct owner is not empty');
+// Missing owner aliases on a validated direct GET mean unassigned, not unreadable.
+$f=new FakeCRM();unset($f->opp['assignedTo']);[$r,$used,$m]=runStage($f,$row,20,'dry_run');
+check($r['decision']==='dry_run_planned'&&$r['blocked']===[]&&$r['operations_simulated']===1&&array_column($r['results'],'action')===['opportunity_owner']&&$used===3&&!$f->puts,'omitted direct owner plans assignment only');
+check($r['owner_integrity_before']===false&&$r['owner_pair_divergent']===true&&$m['owners_verifiable']===1&&$m['owner_source_mismatches']===1&&$m['owner_unverifiable']===0,'omitted direct owner is a verifiable mismatch');
+[$r,$used,$m]=runStage($f,$row);
+check($r['decision']==='changed'&&$r['fully_synced']&&$r['owner_integrity_after']===true&&$m['owner_integrity_restored']===1&&$used===6&&fields($f)===['assignedTo']&&strpos($f->puts[0][0],'/opportunities/')!==false&&$f->opp['assignedTo']==='A','assign missing owner and verify both objects');
+$f->puts=[];$f->calls=[];[$r,$used]=runStage($f,$row);
+check($r['decision']==='already_aligned'&&$r['fully_synced']&&$used===2&&!$f->puts,'assigned owner next pass is idempotent');
+$f=new FakeCRM();$f->splitContract=true;unset($f->opp['assignedTo']);$f->opp['pipelineStageId']='s1';$f->contact['customFields']=[];
+[$r,$used]=runStage($f,$row,20,'dry_run');
+check($r['decision']==='dry_run_planned'&&$r['blocked']===[]&&$r['operations_simulated']===3&&array_column($r['results'],'action')===['opportunity_owner','stage','stage_field']&&$used===3&&!$f->puts,'split contract missing owner with stage and field changes');
+[$r,$used]=runStage($f,$row);
+check($r['decision']==='changed'&&$r['fully_synced']&&fields($f)===['assignedTo','pipelineStageId','customFields'],'split contract missing owner with multiple writes verified');
+$f=new FakeCRM();unset($f->opp['assignedTo']);$f->fault=static function($f,$method,$url,$payload){if($method==='GET'&&strpos($url,'/opportunities/')!==false&&$f->puts){$o=$f->opp;unset($o['assignedTo'],$o['assignedUserId']);return reply(200,['opportunity'=>$o]);}return null;};
+[$r,$used,$m]=runStage($f,$row);
+check($r['decision']==='verification_required'&&$r['stop_reason']==='post_write_mismatch'&&!$r['fully_synced']&&$r['owner_integrity_after']===false&&$m['changes_applied']===0&&fields($f)===['assignedTo'],'acknowledged assignment with owner omitted on readback never succeeds');
+$f=new FakeCRM();$f->opp['pipelineStageId']='s1';$f->fault=static function($f,$method,$url,$payload){if($method==='GET'&&strpos($url,'/opportunities/')!==false&&!$f->puts)unset($f->opp['assignedTo']);return null;};
+[$r]=runStage($f,$row);check($r['fully_synced']&&fields($f)===['assignedTo','pipelineStageId'],'prewrite direct GET also recognizes missing owner');
+foreach ([123,[], 'bad owner'] as $bad) {
+    $f=new FakeCRM();$f->opp['assignedTo']=$bad;[$r]=runStage($f,$row);
+    check($r['decision']==='pending'&&in_array('opportunity_owner_unverifiable',$r['blocked'],true)&&!$f->puts,'malformed direct owner stays blocked '.gettype($bad));
+}
+$f=new FakeCRM();$f->splitContract=true;unset($f->opp['assignedTo']);$f->opp['assignedUserId']='A';[$r,$used]=runStage($f,$row);
+check($r['decision']==='already_aligned'&&$r['fully_synced']&&$used===3&&!$f->puts,'valid alternate owner alias remains authoritative');
+$f=new FakeCRM();$f->splitContract=true;unset($f->opp['assignedTo']);$f->other=[['id'=>'o2','pipelineId'=>'other','status'=>'open']];$f->contact['assignedTo']='B';$f->contact['customFields']=[];[$r]=runStage($f,$row);
+check(!$r['fully_synced']&&fields($f)===['assignedTo']&&strpos($f->puts[0][0],'/opportunities/')!==false&&in_array('shared_contact_review',$r['blocked'],true)&&in_array('shared_contact_owner',$r['blocked'],true)&&in_array('shared_contact_stage_field',$r['blocked'],true)&&$f->contact['assignedTo']==='B','missing target owner does not weaken shared-contact protections');
 $f=new FakeCRM();$f->opp['assignedUserId']='B';[$r]=runStage($f,$row);check($r['decision']==='pending'&&!$f->puts,'conflicting owner aliases do not trigger blind writes');
 $f=new FakeCRM();unset($f->contact['assignedTo']);[$r]=runStage($f,$row);check(!$r['fully_synced']&&!$f->puts&&in_array('contact_owner_unverifiable',$r['blocked'],true),'missing contact owner not assumed empty');
 $f=new FakeCRM();$f->opp['status']='abandoned';[$r]=runStage($f,$row);check($r['fully_synced']&&fields($f)===['status']&&$f->opp['status']==='open','abandoned reopened');

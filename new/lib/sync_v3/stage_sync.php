@@ -60,7 +60,7 @@ final class StageEngine
         }
         return false;
     }
-    private function plan(array $row,array $contact,array $opp): array
+    private function plan(array $row,array $contact,array $opp,bool $direct=false): array
     {
         $this->scope($contact,$opp);
         $status=$opp['status']??null;
@@ -71,6 +71,11 @@ final class StageEngine
         if (!is_string($opp['pipelineStageId']??null) || $opp['pipelineStageId']==='') throw new ApiFailure('invalid_opportunity_stage');
         $targetOwner=$c['owner_map'][(sourcePositiveId($row['responsable_id']??null)??0)]??null;
         [$ck,$co]=self::owner($contact,false); [$ok,$oo]=self::owner($opp,true);
+        // GHL can omit both owner aliases for an unassigned opportunity (verified 2026-12-08).
+        // Only a scoped direct GET is authoritative; embedded, malformed and conflicting owners stay strict.
+        if ($direct && !array_key_exists('assignedTo',$opp) && !array_key_exists('assignedUserId',$opp)) {
+            $ok=true; $oo='';
+        }
         $base['owner_mapping_missing']=$targetOwner===null;
         $base['owner_pair_divergent']=$ck&&$ok ? $co!==$oo : null;
         $base['owner_integrity']=$targetOwner!==null&&$ck&&$ok ? $co===$targetOwner&&$oo===$targetOwner : null;
@@ -146,13 +151,13 @@ final class StageEngine
                 if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');
                 $direct=true;
             }
-            $p=$this->plan($row,$contact,$opp);
+            $p=$this->plan($row,$contact,$opp,$direct);
             // Before any PUT, recheck the opportunity directly, including its current
             // status and pipeline. Do not write based solely on an embedded snapshot.
             if (!$direct && $p['operations']) {
                 $opp=$this->ghl->getOpportunity($opp['id']);
                 if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');
-                $p=$this->plan($row,$contact,$opp);
+                $p=$this->plan($row,$contact,$opp,true);
             }
         } catch (ApiFailure $e) { return self::failure($e)+$r; }
         if ($p['protected']) return ['decision'=>'protected_status']+$r;
@@ -173,7 +178,7 @@ final class StageEngine
             if ($mayContinue!==null&&!$mayContinue()) { $r['stop_reason']='priority_yield'; return ['decision'=>'verification_required']+$r; }
             $opp=$this->ghl->getOpportunity($opp['id']);
             if (($opp['contactId']??null)!==$contact['id']) throw new ApiFailure('unexpected_opportunity_scope');
-            $after=$this->plan($row,$contact,$opp);
+            $after=$this->plan($row,$contact,$opp,true);
             $r['owner_integrity_after']=$after['owner_integrity'];
             $r['blocked']=$after['blocked'];
             $r['fully_synced']=!$after['protected']&&!$after['operations']&&!$after['blocked']&&$after['owner_integrity']===true;
