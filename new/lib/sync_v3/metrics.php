@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace SyncV3;
 
 require_once __DIR__ . '/request_budget.php';
+require_once __DIR__ . '/api_resource_metrics.php';
 
 // One metrics object per lane invocation. No API, disk or persistent state writes.
 final class RunMetrics
@@ -21,6 +22,7 @@ final class RunMetrics
     private string $mode;
     private int $budget;
     private int $used = 0;
+    private ApiResourceMetrics $apiResources;
     private array $counts;
     private $clock;
     private int $started;
@@ -38,6 +40,7 @@ final class RunMetrics
         if (!in_array($mode,['dry_run','productive'],true) || $budget < 0) throw new \InvalidArgumentException('invalid_metrics_scope');
         $this->mode = $mode; $this->budget = $budget;
         $this->counts = array_fill_keys(self::COUNTERS,0);
+        $this->apiResources = new ApiResourceMetrics();
         $this->clock = $clock ?? static function(): int { return (int)hrtime(true); };
         $this->started = ($this->clock)();
     }
@@ -113,6 +116,8 @@ final class RunMetrics
         if ($budget->used() + $budget->remaining() !== $this->budget || $budget->used() < $this->used) throw new \InvalidArgumentException('invalid_budget_metrics');
         $this->used = $budget->used();
     }
+    public function captureApiResources(ApiResourceMetrics $resources):void
+    { $this->apiResources=clone $resources; }
     // Age is optional until the checkpoint stores a trustworthy first-pending timestamp.
     public function setPending(int $count, ?int $oldestAgeSeconds = null): void
     {
@@ -153,6 +158,6 @@ final class RunMetrics
                 'first_seen_to_synced_sum_ms'=>$this->latencySum,
                 'first_seen_to_synced_avg_ms'=>$this->latencyCount > 0 ? round($this->latencySum / $this->latencyCount,2) : null,
                 'first_seen_to_synced_max_ms'=>$this->latencyMax,
-            ];
+            ] + $this->apiResources->summary();
     }
 }

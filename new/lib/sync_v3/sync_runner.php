@@ -143,6 +143,7 @@ final class SyncRunner
                         function()use($coord,$day){return $this->day()===$day?$coord->gate():['decision'=>'day_changed'];},
                         function(){return $this->now()->getTimestamp();},$c['runner'],$c['batch_size']);
                     $metrics->captureBudget($budget);
+                    $metrics->captureApiResources($coord->resourceMetrics());
                 }
                 $logger->end($metrics,$result['stop_reason']);
                 $out['lanes'][$lane]=['stop_reason'=>$result['stop_reason'],'run_id'=>$logger->runId()]+$metrics->summary();
@@ -166,7 +167,10 @@ final class SyncRunner
             // Best effort RUN_END; storage/log errors must not permit later writes.
             if ($logger!==null&&$metrics!==null) {
                 try {
-                    if ($budget!==null) $metrics->captureBudget($budget);
+                    if ($budget!==null) {
+                        $metrics->captureBudget($budget);
+                        $metrics->captureApiResources($coord->resourceMetrics());
+                    }
                     try { $metrics->setPending(count($stores[$lane]->load()['pending'])); }
                     catch (\Throwable $ignored) { $metrics->clearPendingMeasurement(); }
                     $logger->error($out['stop_reason']);$logger->end($metrics,$out['stop_reason']);

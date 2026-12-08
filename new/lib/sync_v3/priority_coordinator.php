@@ -4,6 +4,7 @@ namespace SyncV3;
 
 require_once __DIR__ . '/checkpoint.php';
 require_once __DIR__ . '/request_budget.php';
+require_once __DIR__ . '/api_resource_metrics.php';
 
 // One host, one private shared root per deployment. Same location => same locks
 // and quota, including dry-run reads. Never unlink lock files while jobs run.
@@ -16,6 +17,16 @@ final class PriorityCoordinator
     private array $policy;
     private $wall;
     private $mono;
+    private $sleepMicros;
+    private int $minRequestIntervalMs;
+    private ?int $pacingAnchorNs=null;
+    private bool $adaptiveBurstEnabled;
+    private bool $adaptiveCooldownEnabled;
+    private int $burstSlowThresholdPct;
+    private int $burstPauseThresholdPct;
+    private int $burstSlowIntervalMs;
+    private ?int $burstSlowObservedNs=null;
+    private int $burstSlowValidityMs=0;
     private $groupLock=null;
     private $intent=null;
     private $apiLock=null;
@@ -26,16 +37,39 @@ final class PriorityCoordinator
     private bool $issued=false;
     private bool $closed=false;
     private bool $poisoned=false;
+    // Latest response is process-local; preventive cooldown uses shared quota state.
+    private ?array $lastRateLimitObservation=null;
+    private ApiResourceMetrics $resourceMetrics;
 
-    public function __construct(string $root,string $location,int $project,string $group,array $policy,?callable $wall=null,?callable $mono=null)
+    public function __construct(string $root,string $location,int $project,string $group,array $policy,?callable $wall=null,?callable $mono=null,?callable $sleepMicros=null)
     {
         if (!is_dir($root)||!preg_match('/^[A-Za-z0-9_-]{1,128}$/D',$location)||$project<1||!in_array($group,['daily','historical'],true)) throw new \InvalidArgumentException('invalid_coordinator_scope');
         foreach (['window_limit','window_seconds','cooldown_fallback_seconds','deadline_seconds'] as $key) {
             if (!is_int($policy[$key]??null)||$policy[$key]<1||$policy[$key]>86400) throw new \InvalidArgumentException('invalid_coordinator_policy');
         }
+        // Missing policy is legacy-compatible; deployment defaults explicitly enable pacing.
+        $interval=array_key_exists('min_request_interval_ms',$policy)?$policy['min_request_interval_ms']:0;
+        if (!is_int($interval)||$interval<0||$interval>5000) throw new \InvalidArgumentException('invalid_coordinator_policy');
+        $this->minRequestIntervalMs=$interval;
+        $enabled=$policy['adaptive_burst_enabled']??false;
+        $adaptiveCooldown=array_key_exists('adaptive_cooldown_enabled',$policy)?$policy['adaptive_cooldown_enabled']:false;
+        if (!is_bool($adaptiveCooldown)) throw new \InvalidArgumentException('invalid_coordinator_policy');
+        $this->adaptiveCooldownEnabled=$adaptiveCooldown;
+        $slow=$policy['burst_slow_threshold_pct']??50;
+        $pause=$policy['burst_pause_threshold_pct']??20;
+        $slowInterval=$policy['burst_slow_interval_ms']??500;
+        foreach (['adaptive_burst_enabled','burst_slow_threshold_pct','burst_pause_threshold_pct','burst_slow_interval_ms'] as $key) {
+            if (array_key_exists($key,$policy)&&$policy[$key]===null) throw new \InvalidArgumentException('invalid_coordinator_policy');
+        }
+        if (!is_bool($enabled)||!is_int($slow)||!is_int($pause)||$pause<0||$slow<=$pause||$slow>100||
+            !is_int($slowInterval)||$slowInterval<1||$slowInterval>5000) throw new \InvalidArgumentException('invalid_coordinator_policy');
+        $this->adaptiveBurstEnabled=$enabled;$this->burstSlowThresholdPct=$slow;
+        $this->burstPauseThresholdPct=$pause;$this->burstSlowIntervalMs=$slowInterval;
+        $this->sleepMicros=$sleepMicros??static function(int $us):void { usleep($us); };
         $this->dir=rtrim($root,'/\\').DIRECTORY_SEPARATOR.'location-'.hash('sha256',$location);
         if (!is_dir($this->dir)&&!@mkdir($this->dir,0700,true)&&!is_dir($this->dir)) throw new \RuntimeException('coordinator_mkdir_failed');
         $this->project=$project;$this->group=$group;$this->policy=$policy;
+        $this->resourceMetrics=new ApiResourceMetrics();
         $this->wall=$wall??static function():int{return time();};
         $this->mono=$mono??static function():int{return (int)hrtime(true);};
     }
@@ -149,6 +183,11 @@ final class PriorityCoordinator
         try {
             $gate=$this->gate();
             if ($gate['decision']!=='ready') { self::release($this->apiLock);return $gate; }
+            // Across lanes/processes api.lock serializes requests. If there is
+            // any earlier durable reservation, use admission as a conservative
+            // anchor; no new persistent schema or cross-process clock required.
+            clearstatcache(true,$this->path('quota.json'));
+            $this->pacingAnchorNs=$this->minRequestIntervalMs>0&&file_exists($this->path('quota.json'))?$this->monotonicNow():null;
             $this->issued=false;++$this->epoch;
             return $this->outcome('admitted');
         } catch (\Throwable $e) { self::release($this->apiLock);throw $e; }
@@ -173,21 +212,110 @@ final class PriorityCoordinator
     {
         if ($this->apiLock===null||$this->issued||$limit<1||$limit>$this->policy['window_limit']) throw new \LogicException('invalid_coordinated_budget');
         $this->issued=true;$epoch=$this->epoch;
-        return new RequestBudget($limit,function()use($epoch,$beforeRequest){if ($beforeRequest!==null) $beforeRequest();$this->reserve($epoch);},function(?string $retry)use($epoch){$this->publish429($epoch,$retry);});
+        $this->resourceMetrics=new ApiResourceMetrics();
+        return new RequestBudget($limit,function()use($epoch,$beforeRequest){$this->reserve($epoch,$beforeRequest);},function(?string $retry,array $limits)use($epoch){$this->publish429($epoch,$retry,$limits);},
+            function(int $status,array $limits)use($epoch){$this->observeResponse($epoch,$status,$limits);});
     }
-    private function activeEpoch(int $epoch):void
-    { if ($this->apiLock===null||$this->epoch!==$epoch||$this->poisoned) throw new ApiFailure('coordination_error'); }
-    private function reserve(int $epoch):void
+    private function observeResponse(int $epoch,int $status,array $limits):void
     {
         $this->activeEpoch($epoch);
-        $g=$this->gate();if ($g['decision']!=='ready') throw new ApiFailure($g['decision'],0,$g['retry_after']);
+        $this->lastRateLimitObservation=['http'=>$status,'priority'=>$this->priority,'rate_limits'=>$limits];
+        $this->resourceMetrics->observe($status,$limits);
+        // 429 is handled before observation by markRateLimited. A successful
+        // response may consume the very last daily request: honor the response
+        // and block future calls, even if burst protection is disabled.
+        if ($status<200||$status>=300) return;
+        if ($this->adaptiveCooldownEnabled&&($limits['daily_remaining']??null)===0) {
+            try { $this->extendCooldown($this->dailyDelay($limits),null,'daily'); }
+            catch (\Throwable $e) { $this->poisoned=true;throw new ApiFailure('coordination_error',$status); }
+        }
+        if (!$this->adaptiveBurstEnabled) return;
+        $remaining=$limits['burst_remaining']??null;$limit=$limits['burst_limit']??null;
+        if (!is_int($remaining)||$remaining<0) return;
+        // A valid zero is sufficient even when the limit header is missing.
+        // Positive remaining needs a valid denominator and a consistent pair.
+        if ($remaining!==0&&(!is_int($limit)||$limit<1||$remaining>$limit)) return;
+        if (is_int($limit)&&$limit<1) return;
+        $pct=$remaining===0?0.0:100.0*($remaining/$limit);
+        $interval=$limits['burst_interval_ms']??null;
+        // GHL documents 10s, not time remaining. Accept a bounded positive
+        // interval; missing/implausible data uses the existing safe fallback.
+        $validMs=is_int($interval)&&$interval>=1000&&$interval<=60000?$interval:$this->policy['cooldown_fallback_seconds']*1000;
+        try {
+            if ($pct<=$this->burstPauseThresholdPct) {
+                // Whole-second clock: add one guard second so we do not
+                // reopen before a full burst window has elapsed.
+                $this->extendCooldown(self::guardedMilliseconds($validMs),null,'burst');
+                $this->burstSlowObservedNs=null;
+            } elseif ($pct<=$this->burstSlowThresholdPct) {
+                $this->burstSlowObservedNs=$this->monotonicNow();
+                $this->burstSlowValidityMs=$validMs;
+            } else {
+                $this->burstSlowObservedNs=null;
+            }
+        } catch (\Throwable $e) {
+            $this->poisoned=true;
+            // RequestBudget converts this post-response failure into an
+            // observation error; a PUT must be verified, not blindly retried.
+            throw new ApiFailure('coordination_error',$status);
+        }
+    }
+    public function resourceMetrics():ApiResourceMetrics { return clone $this->resourceMetrics; }
+    public function lastRateLimitObservation():?array { return $this->lastRateLimitObservation; }
+    private function activeEpoch(int $epoch):void
+    { if ($this->apiLock===null||$this->epoch!==$epoch||$this->poisoned) throw new ApiFailure('coordination_error'); }
+    private function monotonicNow():int
+    {
+        $n=($this->mono)();
+        if (!is_int($n)||$n<0) throw new ApiFailure('coordination_error');
+        return $n;
+    }
+    private function effectiveIntervalMs():int
+    {
+        if ($this->minRequestIntervalMs===0||$this->burstSlowObservedNs===null) return $this->minRequestIntervalMs;
+        $elapsed=$this->monotonicNow()-$this->burstSlowObservedNs;
+        if ($elapsed<0) throw new ApiFailure('coordination_error');
+        if ($elapsed/1000000 >= $this->burstSlowValidityMs) {
+            $this->burstSlowObservedNs=null;
+            return $this->minRequestIntervalMs;
+        }
+        return max($this->minRequestIntervalMs,$this->burstSlowIntervalMs);
+    }
+    private function reserve(int $epoch,?callable $beforeRequest=null):void
+    {
+        // Wait only for the unelapsed part of the interval. Re-evaluate all
+        // admission guards (including runner day) every <=50ms; never charge
+        // either budget while merely waiting. No in-flight request is stopped.
+        $waited=false;
+        while (true) {
+            $this->activeEpoch($epoch);
+            if ($beforeRequest!==null) $beforeRequest();
+            $g=$this->gate();if ($g['decision']!=='ready') throw new ApiFailure($g['decision'],0,$g['retry_after']);
+            $interval=$this->effectiveIntervalMs();
+            if ($interval===0||$this->pacingAnchorNs===null) break;
+            $tick=$this->monotonicNow();
+            if ($tick<$this->pacingAnchorNs) throw new ApiFailure('coordination_error');
+            $remaining=$interval*1000000-($tick-$this->pacingAnchorNs);
+            if ($remaining<=0) break;
+            if (!$waited) { $this->resourceMetrics->beginWait();$waited=true; }
+            ($this->sleepMicros)(min(50000,(int)ceil($remaining/1000)));
+            $after=$this->monotonicNow();
+            if ($after<=$tick) throw new ApiFailure('coordination_error');
+            $this->resourceMetrics->waited($after-$tick);
+        }
         $now=$this->now();$s=$this->state($now);$g=$this->quotaGate($s,$now);
         if ($g['decision']!=='ready') throw new ApiFailure($g['decision'],0,$g['retry_after']);
         $s['requests'][]=$now;
         // Reserve durably BEFORE transport; crashes may overcount, never refund.
-        try {$this->save($s);}catch(\Throwable $e){$this->poisoned=true;throw new ApiFailure('coordination_error');}
+        try {
+            $this->save($s);
+            // Timestamp as close to transport dispatch as possible, after fsync.
+            // A crash still leaves the shared reservation, not a refund.
+            if ($this->minRequestIntervalMs>0) $this->pacingAnchorNs=$this->monotonicNow();
+            if ($interval>$this->minRequestIntervalMs) $this->resourceMetrics->slowReservation();
+        } catch(\Throwable $e) {$this->poisoned=true;throw new ApiFailure('coordination_error');}
     }
-    private function retrySeconds(?string $retry,int $now):int
+    private function retrySeconds(?string $retry,int $now):?int
     {
         if ($retry!==null) {
             $retry=trim($retry);
@@ -201,23 +329,63 @@ final class PriorityCoordinator
                 if ($d!==false&&$d->format('D, d M Y H:i:s \\G\\M\\T')===$retry) return max(1,$d->getTimestamp()-$now);
             }
         }
-        return $this->policy['cooldown_fallback_seconds'];
+        return null;
     }
-    private function publish429(int $epoch,?string $retry):void
+    // Only bounded, validated durations reach this conversion. Avoid adding
+    // 999 to an arbitrary header value (which could overflow an integer).
+    private static function guardedMilliseconds(int $ms):int
+    { return intdiv($ms,1000)+($ms%1000===0?0:1)+1; }
+    private function burstDelay(array $limits):int
+    {
+        $ms=$limits['burst_interval_ms']??null;
+        return is_int($ms)&&$ms>=1000&&$ms<=60000?self::guardedMilliseconds($ms):$this->policy['cooldown_fallback_seconds']+1;
+    }
+    private function dailyDelay(array $limits):int
+    {
+        $ms=$limits['daily_reset_ms']??null;
+        // GHL reports remaining milliseconds in a fixed 24-hour window.
+        // Zero is valid at the reset boundary. Reject implausible values.
+        return is_int($ms)&&$ms>=0&&$ms<=86400000?self::guardedMilliseconds($ms):$this->policy['cooldown_fallback_seconds']+1;
+    }
+    private function extendCooldown(int $seconds,?int $now=null,string $reason='429'):void
+    {
+        $now=$now??$this->now();$s=$this->state($now);
+        $until=$now+min(PHP_INT_MAX-$now,$seconds);
+        $s['cooldown_until']=max($s['cooldown_until'],$until);
+        $this->save($s);
+        $this->resourceMetrics->published($reason,$s['cooldown_until']);
+    }
+    private function publish429(int $epoch,?string $retry,array $limits):void
     {
         // Publish even if a higher priority arrived or deadline elapsed DURING
         // the request. Never shorten a live cooldown.
         try {
-            $this->activeEpoch($epoch);$now=$this->now();$s=$this->state($now);
-            $until=$now+min(PHP_INT_MAX-$now,$this->retrySeconds($retry,$now));
-            $s['cooldown_until']=max($s['cooldown_until'],$until);$this->save($s);
+            $this->activeEpoch($epoch);$now=$this->now();
+            $retrySeconds=$this->retrySeconds($retry,$now);
+            $seconds=$retrySeconds??$this->policy['cooldown_fallback_seconds'];
+            if ($this->adaptiveCooldownEnabled) {
+                $delays=[];
+                // A zero remaining is the documented exhaustion signal. A
+                // reset/interval alone is not evidence that a limit was hit.
+                if (($limits['burst_remaining']??null)===0) $delays[]=$this->burstDelay($limits);
+                if (($limits['daily_remaining']??null)===0) $delays[]=$this->dailyDelay($limits);
+                if (!$delays) $delays[]=$this->policy['cooldown_fallback_seconds'];
+                // Retry-After is a lower bound. Relative seconds need a guard
+                // against the whole-second wall clock; absolute dates do not.
+                if ($retrySeconds!==null) {
+                    if (preg_match('/^[0-9]+$/D',trim($retry??''))) $retrySeconds+=min(1,PHP_INT_MAX-$retrySeconds);
+                    $delays[]=$retrySeconds;
+                }
+                $seconds=max($delays);
+            }
+            $this->extendCooldown($seconds,$now);
         } catch (\Throwable $e) { $this->poisoned=true;throw new ApiFailure('coordination_error',429,$retry); }
     }
     public function leaveLane():void
     {
         self::release($this->apiLock);self::release($this->intent);
         if ($this->priority>0) $this->lastLane=$this->priority;
-        $this->priority=0;$this->issued=false;
+        $this->priority=0;$this->issued=false;$this->pacingAnchorNs=null;
     }
     public function close():void
     { $this->leaveLane();self::release($this->groupLock);$this->closed=true; }

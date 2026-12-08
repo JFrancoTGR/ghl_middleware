@@ -95,9 +95,28 @@ $w->fault=static function($w,$method,$url,$p){if($method==='PUT'){$w->opps[1]['a
 $a=run($w,$r);check(!$a['ok']&&$a['stop_reason']==='write_error'&&array_keys($a['lanes'])===['stage_daily']&&hasPending($r,'stage_daily',1)&&count($w->puts)===1,'uncertain write stops later lane and persists pending');
 $w->fault=null;$w->puts=[];$w->now=$w->now->modify('+2 minutes');$a=run($w,$r);check($a['ok']&&$a['lanes']['stage_daily']['pending_resolved']===1&&count($w->puts)===1&&$w->puts[0][1]===['status'=>'won'],'retry reads applied owner no repeat and resumes terminal');
 
+// Preventive cooldown after a successful lookup or write must preserve pending.
+$r=root();$w=new MockWorld([row(1),row(2,'2026-12-04',4)]);
+$w->fault=static function($w,$method){if($method==='POST')return reply(200,['contacts'=>[['id'=>'c1']]])+['rate_limit_headers'=>['X-RateLimit-Max'=>'100','X-RateLimit-Remaining'=>'20','X-RateLimit-Interval-Milliseconds'=>'10000']];return null;};
+$a=run($w,$r,'daily','dry_run');check($a['ok']&&$a['stop_reason']==='cooldown_required'&&$a['ghl_requests']===1&&$a['lanes']['stage_daily']['rate_limit_events']===0&&hasPending($r,'stage_daily',1,'dry_run')&&!$w->puts&&count($a['lanes'])===1,'preventive deferral journals pending without inventing 429');
+$w->fault=null;$w->now=$w->now->modify('+2 minutes');$a=run($w,$r,'daily','dry_run');check($a['ok']&&!hasPending($r,'stage_daily',1,'dry_run')&&!$w->puts&&count($a['lanes'])===2,'preventive deferral resumes fresh and completes both lanes');
+$r=root();$w=new MockWorld([row(1)]);$w->opps[1]['assignedTo']='B';
+$w->fault=static function($w,$method,$url,$p){if($method==='PUT'){$w->opps[1]=array_replace($w->opps[1],$p);return reply(200,['opportunity'=>$w->opps[1]])+['rate_limit_headers'=>['X-RateLimit-Max'=>'100','X-RateLimit-Remaining'=>'0','X-RateLimit-Interval-Milliseconds'=>'10000']];}return null;};
+$a=run($w,$r);check($a['stop_reason']==='cooldown_required'&&hasPending($r,'stage_daily',1)&&count($w->puts)===1&&$w->opps[1]['assignedTo']==='A','successful mock PUT with low quota leaves verification pending');
+$w->fault=null;$w->puts=[];$w->now=$w->now->modify('+2 minutes');$a=run($w,$r);check($a['ok']&&!hasPending($r,'stage_daily',1)&&!$w->puts,'fresh retry verifies applied write without duplicate mutation');
+
 // 429 is shared across invocations, no extra GHL request in later group.
 $r=root();$w=new MockWorld([row(1),row(2,'2026-12-03',4)]);$w->fault=static function(){return reply(429,[],0,'120');};$a=run($w,$r);check($a['stop_reason']==='rate_limited'&&$a['ghl_requests']===1&&hasPending($r,'stage_daily',1),'rate limit persists pending and stops group');
 $w->fault=null;$b=run($w,$r,'historical');check($b['stop_reason']==='cooldown_required'&&$b['ghl_requests']===0,'later historical respects shared cooldown');
+
+// Daily exhaustion after an accepted mutation spans multiple invocations.
+$r=root();$w=new MockWorld([row(1)]);$w->opps[1]['assignedTo']='B';
+$w->fault=static function($w,$method,$url,$p){if($method==='PUT'){$w->opps[1]=array_replace($w->opps[1],$p);return reply(200,['opportunity'=>$w->opps[1]])+['rate_limit_headers'=>['X-RateLimit-Daily-Remaining'=>'0','X-RateLimit-Daily-Reset'=>'3600000']];}return null;};
+$a=run($w,$r);check($a['ok']&&$a['stop_reason']==='cooldown_required'&&hasPending($r,'stage_daily',1)&&count($w->puts)===1&&$w->opps[1]['assignedTo']==='A'&&$a['lanes']['stage_daily']['rate_limit_events']===0,'daily exhaustion after accepted mock PUT persists verification pending');
+$w->fault=null;$w->puts=[];$w->now=$w->now->modify('+2 minutes');$a=run($w,$r);check($a['stop_reason']==='cooldown_required'&&$a['ghl_requests']===0&&hasPending($r,'stage_daily',1),'daily cooldown outlives normal pending retry interval');
+$w->now=$w->now->modify('+60 minutes');$a=run($w,$r);check($a['ok']&&!hasPending($r,'stage_daily',1)&&!$w->puts,'daily cooldown expiry verifies accepted write without repeating it');
+$r=root();$w=new MockWorld([row(1)]);$w->fault=static function(){return reply(429)+['rate_limit_headers'=>['X-RateLimit-Daily-Remaining'=>'0','X-RateLimit-Daily-Reset'=>'3600000']];};$a=run($w,$r,'daily','dry_run');check($a['stop_reason']==='rate_limited'&&$a['ghl_requests']===1&&hasPending($r,'stage_daily',1,'dry_run'),'daily 429 uses existing pending and rate limit path');
+$w->fault=null;$w->now=$w->now->modify('+2 minutes');$a=run($w,$r,'historical','dry_run');check($a['stop_reason']==='cooldown_required'&&$a['ghl_requests']===0&&!$w->puts,'daily 429 stops later historical group beyond fallback window');
 
 // Duplicate group and project snapshot lock avoid even a second CAPISoft GET.
 $r=root();mkdir($r.'/coordination',0700);$coord=new PriorityCoordinator($r.'/coordination','loc',1,'daily',$config['coordination']);$coord->start();$w=new MockWorld([row(1)]);$a=run($w,$r);check($a['stop_reason']==='lock_busy'&&$w->fetches===0,'duplicate group before source fetch');$coord->close();

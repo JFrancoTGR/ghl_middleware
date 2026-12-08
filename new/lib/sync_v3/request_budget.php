@@ -11,11 +11,13 @@ final class RequestBudget
     private bool $rateLimited = false;
     private $beforeRequest;
     private $onRateLimit;
-    public function __construct(int $limit, ?callable $beforeRequest = null, ?callable $onRateLimit = null)
+    private $onResponse;
+    public function __construct(int $limit, ?callable $beforeRequest = null, ?callable $onRateLimit = null, ?callable $onResponse = null)
     {
         if ($limit < 0) throw new \InvalidArgumentException('budget invalido');
         $this->limit = $limit;
         $this->beforeRequest = $beforeRequest; $this->onRateLimit = $onRateLimit;
+        $this->onResponse = $onResponse;
     }
     public function reserve(): void
     {
@@ -24,10 +26,21 @@ final class RequestBudget
         if ($this->beforeRequest !== null) ($this->beforeRequest)();
         ++$this->used;
     }
-    public function markRateLimited(?string $retryAfter = null): void
+    public function markRateLimited(?string $retryAfter = null, array $rateLimits = []): void
     {
         $this->rateLimited = true;
-        if ($this->onRateLimit !== null) ($this->onRateLimit)($retryAfter);
+        if ($this->onRateLimit !== null) ($this->onRateLimit)($retryAfter, $rateLimits);
+    }
+    // Observations occur after transport, never on a rejected reservation.
+    public function observeResponse(int $status, array $rateLimits): void
+    {
+        if ($this->onResponse === null) return;
+        try { ($this->onResponse)($status, $rateLimits); }
+        catch (\Throwable $e) {
+            // A response was already received. Do not misclassify a post-PUT
+            // observer failure as a preflight deferral or retry the mutation.
+            throw new ApiFailure('response_observation_failed', $status);
+        }
     }
     public function used(): int { return $this->used; }
     public function remaining(): int { return $this->limit - $this->used; }

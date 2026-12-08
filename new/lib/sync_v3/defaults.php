@@ -12,5 +12,6 @@ return [
     'productive_enabled' => false,
     'runner' => ['admission_wait_ms'=>3000,'retry_seconds'=>60,'review_retry_seconds'=>300],
     // Provisional local ceiling, not a claim about GHL's contractual quota.
-    'coordination' => ['window_limit'=>60,'window_seconds'=>60,'cooldown_fallback_seconds'=>60,'deadline_seconds'=>180],
+    'coordination' => ['window_limit'=>60,'window_seconds'=>60,'cooldown_fallback_seconds'=>60,'deadline_seconds'=>180,'min_request_interval_ms'=>250,
+        'adaptive_cooldown_enabled'=>true,'adaptive_burst_enabled'=>true,'burst_slow_threshold_pct'=>50,'burst_pause_threshold_pct'=>20,'burst_slow_interval_ms'=>500],
 ];
