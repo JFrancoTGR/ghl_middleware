@@ -29,10 +29,13 @@ $rows = [$row(1,'a','2026-12-04 09:00:00',1), $row(2,'b','2026-12-04 10:00:00',6
 $capiCalls = 0;
 $client = new CapisoftClient(new HttpClient(static function ($method, $url, $headers, $body) use (&$capiCalls, $rows) {
     ++$capiCalls;
-    check($method === 'GET' && substr($url, -14) === '?proyecto_id=1' && $body === null, 'CAPISoft GET project only');
-    return response(200,json_encode(['error'=>false,'mensaje'=>'ok','data'=>$rows], JSON_THROW_ON_ERROR));
+    check($method === 'GET' && substr($url, -38) === '?proyecto_id=1&pagina=1&por_pagina=400' && $body === null, 'CAPISoft GET project and explicit pagination');
+    return response(200,json_encode(['error'=>false,'mensaje'=>'ok','data'=>array_slice($rows,0,2),'paginacion'=>['pagina'=>1,'por_pagina'=>400,'total'=>2,'total_paginas'=>1]], JSON_THROW_ON_ERROR));
 }), 'mock-token');
-$p = SyncV3\partition($client->fetch(1)['rows'], $config, $now);
+$fetch = $client->fetch(1);
+check($fetch['rows']===array_slice($rows,0,2),'valid acquisition preserves rows');
+// Classification tests deliberately contain malformed source rows independently of acquisition.
+$p = SyncV3\partition($rows, $config, $now);
 check($capiCalls === 1, 'one CAPISoft request');
 check(array_map('count',$p['groups']) === ['stage_daily'=>1,'terminal_daily'=>1,'stage_historical'=>1,'terminal_historical'=>2], 'four partitions');
 check(array_column($p['groups']['terminal_historical'],'id') === [5,4], 'historical descending');
@@ -70,8 +73,9 @@ expectFailure(static function () use ($ghl) { $ghl->searchContacts('email','mock
 if (isset($argv[1])) {
     $raw = file_get_contents($argv[1]);
     if ($raw === false) throw new RuntimeException('fixture not readable');
-    $fixture = new CapisoftClient(new HttpClient(static function () use ($raw) { return response(200,$raw); }), 'mock-token');
-    $p = SyncV3\partition($fixture->fetch(1)['rows'],$config,$now);
+    $fixture = json_decode($raw,true,512,JSON_THROW_ON_ERROR);
+    if (($fixture['error']??null)!==false || !is_array($fixture['data']??null) || isset($fixture['paginacion'])) throw new RuntimeException('expected legacy full fixture');
+    $p = SyncV3\partition($fixture['data'],$config,$now);
     $counts = array_map('count',$p['groups']);
     echo json_encode(['fixture_stats'=>$p['stats'],'fixture_counts'=>$counts],JSON_PRETTY_PRINT), PHP_EOL;
     check($counts===['stage_daily'=>9,'terminal_daily'=>0,'stage_historical'=>428,'terminal_historical'=>1272], 'Juarez evidence 2026-12-04');

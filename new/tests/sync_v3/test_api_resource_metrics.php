@@ -50,7 +50,7 @@ try {
     $cfg=array_replace(require dirname(__DIR__,2).'/lib/sync_v3/defaults.php',['project_id'=>1,'ghl_location_id'=>'runner','ghl_pipeline_id'=>'pipe','ghl_stage_field_id'=>'cf','stage_map'=>[2=>'s2'],'owner_map'=>[63=>'A'],'terminal_map'=>[4=>'won']]);
     $now=new DateTimeImmutable('2026-12-04T12:00:00-06:00');
     $row=['id'=>1,'clave'=>'1','prospecto_id'=>1,'proyecto_id'=>1,'created_at'=>'2026-12-04 10:00:00','etapa_id'=>2,'etapa'=>'Seguimiento','responsable_id'=>63,'emails'=>'mock@example.invalid','telefonos'=>''];
-    $capi=new CapisoftClient(new HttpClient(static function()use($row){return reply(200,['error'=>false,'data'=>[$row]]); }),'mock-token');$calls=0;
+    $capi=new CapisoftClient(new HttpClient(static function()use($row){return reply(200,['error'=>false,'data'=>[$row],'paginacion'=>['pagina'=>1,'por_pagina'=>400,'total'=>1,'total_paginas'=>1]]); }),'mock-token');$calls=0;
     $http=new HttpClient(static function()use(&$calls){++$calls;return reply(200,['contacts'=>[['id'=>'c']]],['X-RateLimit-Max'=>'100','X-RateLimit-Remaining'=>'20','X-RateLimit-Interval-Milliseconds'=>'10000']);});
     $runner=new SyncRunner($cfg,$private,$capi,$http,'mock-token',static function()use(&$now){return $now;});$r=$runner->run('daily','dry_run','debug');$lane=$r['lanes']['stage_daily'];
     check($r['stop_reason']==='cooldown_required'&&$calls===1&&$lane['preventive_burst_pauses']===1&&$lane['rate_limit_events']===0&&$lane['ghl_http_responses']===1,'runner exports preventive metrics without inventing HTTP 429');

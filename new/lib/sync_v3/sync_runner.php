@@ -94,7 +94,7 @@ final class SyncRunner
         if (!in_array($group,['daily','historical'],true)||!in_array($mode,['dry_run','productive'],true)||!in_array($level,['normal','debug'],true)) throw new \InvalidArgumentException('invalid_runner_mode');
         $c=$this->config;$project=$c['project_id'];
         $out=['ok'=>true,'project_id'=>$project,'group'=>$group,'mode'=>$mode,'run_id'=>bin2hex(random_bytes(16)),
-            'capisoft_fetches'=>0,'fetch_id'=>null,'today'=>null,'partition_stats'=>null,'lane_counts'=>null,'handoff'=>null,'lanes'=>[],'ghl_requests'=>0,'stop_reason'=>null];
+            'capisoft_fetches'=>0,'capisoft_requests'=>0,'capisoft_pages'=>0,'capisoft_page_size'=>CapisoftClient::PAGE_SIZE,'fetch_id'=>null,'today'=>null,'partition_stats'=>null,'lane_counts'=>null,'handoff'=>null,'lanes'=>[],'ghl_requests'=>0,'stop_reason'=>null];
         $coord=null;$lock=null;$logger=null;$metrics=null;$budget=null;$phase='storage_error';
         try {
             $stateRoot=$this->directory('state');$logs=$this->directory('logs');$coordRoot=$this->directory('coordination');
@@ -107,6 +107,7 @@ final class SyncRunner
             if ($lock===null) { $out['stop_reason']='lock_busy';return $out; }
             $day=$this->day();$out['today']=$day;
             $phase='capisoft_error';++$out['capisoft_fetches'];$fetch=$this->capi->fetch($project);
+            $out['capisoft_requests']=$fetch['requests'];$out['capisoft_pages']=$fetch['pages'];
             $out['fetch_id']=bin2hex(random_bytes(16));
             if ($this->day()!==$day) { $out['stop_reason']='day_changed';return $out; }
             $p=partition($fetch['rows'],$c,$this->now());
@@ -160,6 +161,7 @@ final class SyncRunner
             $out['ok']=false;$out['stop_reason']=$e instanceof RunnerEngineFailure?'unexpected_error':$phase;
             if ($e instanceof ApiFailure) {
                 $out['http']=$e->status;
+                if ($phase==='capisoft_error') { $out['capisoft_requests']=$this->capi->requestsAttempted();$out['capisoft_failure_reason']=$e->reason; }
                 if ($phase!=='capisoft_error'&&$e->reason==='coordination_error') $out['stop_reason']='coordination_error';
             }
             if ($budget!==null) $out['ghl_requests']+=$budget->used();

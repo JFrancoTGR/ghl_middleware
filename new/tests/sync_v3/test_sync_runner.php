@@ -23,7 +23,7 @@ final class MockWorld {
     public int $fetches=0;public int $capiStatus=200;public $fault=null;public $onFetch=null;
     public DateTimeImmutable $now;
     public function __construct(array $rows){$this->rows=$rows;$this->now=new DateTimeImmutable('2026-12-04T12:00:00-06:00');foreach($rows as $r){$i=$r['id'];$this->contacts[$i]=['id'=>'c'.$i,'locationId'=>'loc','assignedTo'=>'A','customFields'=>[['id'=>'cf','value'=>'1|2|Seguimiento']]];$this->opps[$i]=['id'=>'o'.$i,'contactId'=>'c'.$i,'locationId'=>'loc','pipelineId'=>'pipe','pipelineStageId'=>'s2','assignedTo'=>'A','status'=>'open'];}}
-    public function capi($method,$url,$headers,$body):array {++$this->fetches;if($method!=='GET'||substr($url,-14)!=='?proyecto_id=1'||$body!==null)throw new RuntimeException('unexpected_capisoft_request');if($this->onFetch!==null)($this->onFetch)($this);return reply($this->capiStatus,['error'=>false,'data'=>$this->rows]);}
+    public function capi($method,$url,$headers,$body):array {++$this->fetches;parse_str((string)parse_url($url,PHP_URL_QUERY),$q);if($method!=='GET'||($q['proyecto_id']??null)!=='1'||($q['por_pagina']??null)!=='400'||!isset($q['pagina'])||$body!==null)throw new RuntimeException('unexpected_capisoft_request');$page=(int)$q['pagina'];if($this->onFetch!==null)($this->onFetch)($this);$n=count($this->rows);return reply($this->capiStatus,['error'=>false,'data'=>array_slice($this->rows,($page-1)*400,400),'paginacion'=>['pagina'=>$page,'por_pagina'=>400,'total'=>$n,'total_paginas'=>(int)ceil($n/400)]]);}
     public function ghl($method,$url,$headers,$body):array {
         $p=$body===null?null:json_decode($body,true,512,JSON_THROW_ON_ERROR);$this->calls[]=[$method,$url,$p];
         if($method==='PUT')$this->puts[]=[$url,$p];
@@ -78,11 +78,17 @@ $a=run($w,$r);$p=state($r,'terminal_historical')->load()['pending']['1:1'];check
 
 // Ambiguous source, unknown stages and malformed IDs must not result in PUTs.
 $r=root();$w=new MockWorld([row(1),row(2)]);$w->rows[1]['emails']=$w->rows[0]['emails'];$a=run($w,$r);check($a['ghl_requests']===0&&$a['lanes']['stage_daily']['identity_conflicts']===2&&hasPending($r,'stage_daily',1)&&hasPending($r,'stage_daily',2),'whole snapshot conflict before GHL');
-$r=root();$w=new MockWorld([row(1),row(2),row(3)]);$w->rows[0]['etapa_id']='2junk';$w->rows[1]['proyecto_id']='1junk';$w->rows[2]['id']='03';$a=run($w,$r);check($a['partition_stats']['unmapped_stage']===1&&$a['partition_stats']['unexpected_project']===1&&$a['partition_stats']['invalid_id']===1&&$a['ghl_requests']===0,'malformed numeric source never silently coerced');
+$r=root();$w=new MockWorld([row(1),row(2),row(3)]);$w->rows[0]['etapa_id']='2junk';$w->rows[1]['proyecto_id']='1junk';$w->rows[2]['id']='03';$a=run($w,$r);check(!$a['ok']&&$a['stop_reason']==='capisoft_error'&&$a['capisoft_failure_reason']==='invalid_capisoft_row_scope'&&$a['ghl_requests']===0,'malformed numeric source never silently coerced');
+$r=root();$w=new MockWorld([row(1)]);$w->rows[0]['etapa_id']='2junk';$a=run($w,$r);check($a['partition_stats']['unmapped_stage']===1&&$a['ghl_requests']===0,'unmapped stage still excluded by partition');
 
 // CAPISoft failure leaves existing checkpoints alone and never reaches GHL.
 $r=root();seed($r,'stage_daily',1);$old=state($r,'stage_daily')->load();$w=new MockWorld([row(1)]);$w->capiStatus=503;$a=run($w,$r);check(!$a['ok']&&$a['stop_reason']==='capisoft_error'&&$a['http']===503&&$w->fetches===1&&!$w->calls&&state($r,'stage_daily')->load()===$old,'failed source no stale writes or state advance');
 $r=root();seed($r,'terminal_historical',7);file_put_contents(state($r,'terminal_historical')->path(),'{bad');$w=new MockWorld([row(1)]);$a=run($w,$r);check(!$a['ok']&&$a['stop_reason']==='storage_error'&&!$w->calls,'corrupt any lane fails closed before GHL');
+
+// A later page failure must prevent all GHL calls and leave every checkpoint unchanged.
+$r=root();$rows=[];for($i=1;$i<=401;++$i)$rows[]=row($i,'2026-12-03');$w=new MockWorld($rows);seed($r,'stage_daily',1);$old=state($r,'stage_daily')->load();$w->onFetch=static function($w){if($w->fetches===2)$w->capiStatus=503;};
+$a=run($w,$r);check(!$a['ok']&&$a['stop_reason']==='capisoft_error'&&$a['capisoft_requests']===2&&$a['capisoft_pages']===0&&$a['fetch_id']===null&&!$w->calls&&state($r,'stage_daily')->load()===$old,'page two failure never processes page one');
+$w->capiStatus=200;$w->onFetch=null;$a=run($w,$r);check($a['ok']&&$a['capisoft_fetches']===1&&$a['capisoft_requests']===2&&$a['capisoft_pages']===2&&$a['partition_stats']['total']===401&&$a['handoff']['stage_historical']['in']===1&&$a['ghl_requests']===0,'one validated multipage snapshot before handoff');
 
 // Midnight guard on source fetch and between two real GHL requests.
 $r=root();$w=new MockWorld([row(1)]);$w->onFetch=static function($w){$w->now=$w->now->modify('+1 day');};$a=run($w,$r);check($a['stop_reason']==='day_changed'&&!$w->calls,'midnight during fetch prevents old partition use');
