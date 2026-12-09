@@ -50,29 +50,46 @@ final class RunnerEngineFailure extends \RuntimeException {}
 
 final class LaneRunner
 {
+    // Shared readiness/processing queue: avoid divergence between the probe
+    // and the actual runner. Only call while holding the project snapshot lock.
+    private static function workQueue(array $s,array $rows,int $now,int $batch,array $seen=[],int $retries=0):array
+    {
+        $byId=[]; foreach ($rows as $row) {
+            $key=identityKey($s['project_id'],$row['id']);if (!isset($seen[$key])) $byId[$key]=$row;
+        }
+        // Bound retries per invocation so review cases do not monopolize the scan.
+        $due=Checkpoint::due($s,$now,max(1,count($s['pending'])));
+        $queue=[]; $retryLimit=max(0,max(1,intdiv($batch,2))-$retries);
+        if ($retryLimit>0) foreach ($due as $key=>$p) {
+            if (isset($byId[$key])) $queue[]=[$byId[$key],true];
+            if (count($queue)>=$retryLimit) break;
+        }
+        $newRows=Checkpoint::candidates($s,$rows);
+        if ($seen!==[]) $newRows=array_values(array_filter($newRows,static function($row)use($s,$seen){return !isset($seen[identityKey($s['project_id'],$row['id'])]);}));
+        foreach ($newRows as $row) $queue[]=[$row,false];
+        return [$queue,$newRows];
+    }
+    public static function hasRunnableWork(CheckpointStore $store,array $rows,string $day,int $now,int $batch,array $seen=[],int $retries=0):bool
+    {
+        $s=Checkpoint::beginDay($store->load(),$day);
+        [$queue]=self::workQueue($s,$rows,$now,$batch,$seen,$retries);
+        return $queue!==[];
+    }
     // Record a recovery marker BEFORE any API operation; cursor and pending
     // advance atomically. A crash after a remote write leaves an ID to re-read.
     // No operation plans, identifiers other than CAPISoft ID, or response bodies
     // are persisted. Caller holds project and admitted lane locks throughout.
     public static function run(CheckpointStore $store,array $rows,string $day,string $lane,string $mode,
         RequestBudget $budget,RunMetrics $metrics,JsonlLogger $log,callable $reconcile,callable $gate,
-        callable $now,array $policy,int $batch): array
+        callable $now,array $policy,int $batch,?array &$continuation=null): array
     {
         $s=$store->load(); $s=Checkpoint::beginDay($s,$day);
         $s=$store->save($s,$s['revision']);
-        $byId=[]; foreach ($rows as $row) $byId[identityKey($s['project_id'],$row['id'])]=$row;
         $metrics->setEligible(count($rows));
-        $processed=0; $stop=null; $abortGroup=false;
-        // Bound retries per invocation so review cases do not monopolize the scan.
-        $due=Checkpoint::due($s,$now(),max(1,count($s['pending'])));
-        $queue=[]; $retryLimit=max(1,intdiv($batch,2));
-        foreach ($due as $key=>$p) {
-            if (isset($byId[$key])) $queue[]=[$byId[$key],true];
-            if (count($queue)>=$retryLimit) break;
-        }
-        $newRows=Checkpoint::candidates($s,$rows);
-        foreach ($newRows as $row) $queue[]=[$row,false];
-        $retryBudget=max(1,intdiv($budget->remaining(),2));
+        $processed=$continuation['processed']??0; $stop=null; $abortGroup=false;
+        [$queue,$newRows]=self::workQueue($s,$rows,$now(),$batch,$continuation['seen']??[],$continuation['retries']??0);
+        $retryBudget=$continuation['retry_budget']??max(1,intdiv($budget->remaining(),2));
+        if ($continuation!==null) $continuation['retry_budget']=$retryBudget;
         foreach ($queue as [$row,$retry]) {
             // With a fresh scan backlog, do not spend the entire lane on
             // repeated review cases. The first retry may need its full budget.
@@ -92,6 +109,7 @@ final class LaneRunner
             try { $result=$reconcile($row); }
             catch (\Throwable $e) { throw new RunnerEngineFailure('engine_interrupted',0,$e); }
             ++$processed;
+            if ($continuation!==null) { $continuation['processed']=$processed;$continuation['seen'][$key]=true;if ($retry) ++$continuation['retries']; }
             if (strpos($lane,'stage_')===0) $metrics->recordStageResult($result); else $metrics->recordTerminalResult($result);
             $decision=$result['decision'];
             $complete=(in_array($decision,['already_aligned','changed'],true)&&$result['fully_synced']) ||

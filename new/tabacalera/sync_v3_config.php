@@ -4,7 +4,6 @@ declare(strict_types=1);
 return array_replace(require dirname(__DIR__) . '/lib/sync_v3/defaults.php', array (
   'productive_enabled' => false,
   'project_id' => 19,
-  'since_date' => '2025-12-01',
   'ghl_location_id' => '2cOAVW7auz2agTWyCnxF',
   'ghl_pipeline_id' => '6s1owHRay62fiFyuuugl',
   'ghl_stage_field_id' => '9akn1HKwx4LzwwKING1w',

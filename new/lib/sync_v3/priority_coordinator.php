@@ -5,6 +5,7 @@ namespace SyncV3;
 require_once __DIR__ . '/checkpoint.php';
 require_once __DIR__ . '/request_budget.php';
 require_once __DIR__ . '/api_resource_metrics.php';
+require_once __DIR__ . '/admission_retry.php';
 
 // One host, one private shared root per deployment. Same location => same locks
 // and quota, including dry-run reads. Never unlink lock files while jobs run.
@@ -22,6 +23,7 @@ final class PriorityCoordinator
     private ?int $pacingAnchorNs=null;
     private bool $adaptiveBurstEnabled;
     private bool $adaptiveCooldownEnabled;
+    private bool $demandAwareAdmission;
     private int $burstSlowThresholdPct;
     private int $burstPauseThresholdPct;
     private int $burstSlowIntervalMs;
@@ -35,6 +37,8 @@ final class PriorityCoordinator
     private int $lastLane=0;
     private int $epoch=0;
     private bool $issued=false;
+    private bool $boundaryRecoveryUsed=false;
+    private bool $snapshotSuspended=false;
     private bool $closed=false;
     private bool $poisoned=false;
     // Latest response is process-local; preventive cooldown uses shared quota state.
@@ -51,6 +55,9 @@ final class PriorityCoordinator
         $interval=array_key_exists('min_request_interval_ms',$policy)?$policy['min_request_interval_ms']:0;
         if (!is_int($interval)||$interval<0||$interval>5000) throw new \InvalidArgumentException('invalid_coordinator_policy');
         $this->minRequestIntervalMs=$interval;
+        $demandAware=$policy['demand_aware_admission']??false;
+        if (array_key_exists('demand_aware_admission',$policy)&&!is_bool($policy['demand_aware_admission'])) throw new \InvalidArgumentException('invalid_coordinator_policy');
+        $this->demandAwareAdmission=$demandAware;
         $enabled=$policy['adaptive_burst_enabled']??false;
         $adaptiveCooldown=array_key_exists('adaptive_cooldown_enabled',$policy)?$policy['adaptive_cooldown_enabled']:false;
         if (!is_bool($adaptiveCooldown)) throw new \InvalidArgumentException('invalid_coordinator_policy');
@@ -92,8 +99,9 @@ final class PriorityCoordinator
     }
     private function intentPath(int $priority,string $kind):string
     { return $this->path('intent-p'.$priority.'-project-'.$this->project.'-'.$kind.'.lock'); }
-    // The group lock doubles as an intent at P2/P4, including the CAPISoft
-    // fetch and the gap between lanes. Higher lanes publish their own intent.
+    // Keep the stable group lock name for duplicate exclusion. In demand-aware
+    // mode only ready lane intents take part in API priority arbitration.
+    // Every runner sharing a location must use the same policy.
     public function start():bool
     {
         if ($this->closed||$this->groupLock!==null) throw new \LogicException('invalid_coordinator_lifecycle');
@@ -107,6 +115,7 @@ final class PriorityCoordinator
             $paths=glob($this->path('intent-p'.$p.'-*.lock'));
             if ($paths===false) throw new ApiFailure('coordination_error');
             foreach ($paths as $path) {
+                if ($this->demandAwareAdmission&&substr($path,-11)==='-group.lock') continue;
                 $probe=$this->lock($path);
                 if ($probe===null) return $p;
                 self::release($probe);
@@ -170,7 +179,7 @@ final class PriorityCoordinator
     public function enterLane(string $lane):array
     {
         $i=array_search($lane,Checkpoint::LANES,true);$p=$i===false?0:$i+1;
-        if ($this->groupLock===null||$this->closed||$this->apiLock!==null||$p<1||($p<=2)!==($this->group==='daily')||$p<=$this->lastLane||($this->priority!==0&&$this->priority!==$p)) throw new \LogicException('invalid_lane_admission');
+        if ($this->snapshotSuspended||$this->issued||$this->groupLock===null||$this->closed||$this->apiLock!==null||$p<1||($p<=2)!==($this->group==='daily')||$p<=$this->lastLane||($this->priority!==0&&$this->priority!==$p)) throw new \LogicException('invalid_lane_admission');
         if ($this->expired()) return $this->outcome('deadline');
         if ($this->intent===null) {
             $this->intent=$this->lock($this->intentPath($p,'lane'));
@@ -201,6 +210,73 @@ final class PriorityCoordinator
         if (($p=$this->higher($this->priority))!==null) return $this->outcome('priority_yield',$p);
         $now=$this->now();return $this->quotaGate($this->state($now),$now);
     }
+    // B2a: only the caller's pre-record gate may suspend an admitted lane.
+    // No record/HTTP operation is in flight. The project snapshot and ready
+    // intent remain held. Reuse the exact same budget, epoch and metrics.
+    public function historicalBoundaryGate(callable $sameDay,int $waitMs):array
+    {
+        if ($waitMs<1||$waitMs>5000||$this->group!=='historical'||
+            !$this->demandAwareAdmission||!$this->issued) throw new \LogicException('invalid_boundary_recovery');
+        if (!$sameDay()) return $this->outcome('day_changed');
+        $g=$this->gate();
+        if ($g['decision']!=='priority_yield'||$this->boundaryRecoveryUsed) return $g;
+        // One bounded pause per lane, including an unsuccessful pause.
+        $this->boundaryRecoveryUsed=true;
+        self::release($this->apiLock);$this->pacingAnchorNs=null;
+        $r=AdmissionRetry::wait(
+            function()use($sameDay){return $this->resumeBoundary($sameDay);},
+            $sameDay,$waitMs,$waitMs,$this->mono,$this->sleepMicros);
+        $a=$r['admission'];unset($r['admission']);
+        $recovered=$r['decision']==='admitted';
+        if ($recovered) $r['decision']='ready';
+        $r['boundary_recovery']=['boundary_wait_ms'=>$a['admission_elapsed_ms'],
+            'boundary_retries'=>$a['admission_retries'],'boundary_recovered'=>$recovered?1:0];
+        return $r;
+    }
+    // Reacquire only api.lock. Never call enterLane()/budget() on resume:
+    // that would advance the epoch or replace the budget/observations.
+    private function resumeBoundary(callable $sameDay):array
+    {
+        if ($this->apiLock!==null||$this->intent===null||$this->poisoned||!$this->issued) throw new ApiFailure('coordination_error');
+        if ($this->expired()) return $this->outcome('deadline');
+        if (($p=$this->higher($this->priority))!==null) return $this->outcome('priority_yield',$p);
+        $this->apiLock=$this->lock($this->path('api.lock'));
+        if ($this->apiLock===null) return $this->outcome('lock_busy');
+        try {
+            $g=$this->gate();
+            if ($g['decision']!=='ready') { self::release($this->apiLock);return $g; }
+            if (!$sameDay()) { self::release($this->apiLock);return $this->outcome('day_changed'); }
+            // Another lane may have reserved a request while we were paused.
+            $this->pacingAnchorNs=$this->minRequestIntervalMs>0?$this->monotonicNow():null;
+            return $this->outcome('admitted');
+        } catch (\Throwable $e) { self::release($this->apiLock);throw $e; }
+    }
+    // B2b.3: release API and ready intent without closing the lane/group or
+    // minting a new budget. Only the runner's durable record boundary calls this.
+    public function snapshotDeadlineReached():bool { return $this->expired(); }
+    public function suspendForSnapshot():void
+    {
+        if ($this->group!=='historical'||!$this->demandAwareAdmission||$this->groupLock===null||$this->closed||$this->poisoned||$this->snapshotSuspended) throw new \LogicException('invalid_snapshot_suspension');
+        self::release($this->apiLock);self::release($this->intent);$this->pacingAnchorNs=null;
+        $this->snapshotSuspended=$this->issued;
+        if (!$this->issued) $this->priority=0;
+    }
+    // The caller must own a newly acquired snapshot and have rebuilt all
+    // source-dependent objects. Keep the original epoch, pacing and quota.
+    public function resumeSnapshot(string $lane,callable $sameDay):array
+    {
+        if (!$this->snapshotSuspended||!$this->issued||$this->apiLock!==null||$this->poisoned||$this->groupLock===null||$this->closed||
+            (Checkpoint::LANES[$this->priority-1]??null)!==$lane) throw new \LogicException('invalid_snapshot_resume');
+        if (!$sameDay()) return $this->outcome('day_changed');
+        if ($this->expired()) return $this->outcome('deadline');
+        if ($this->intent===null) {
+            $this->intent=$this->lock($this->intentPath($this->priority,'lane'));
+            if ($this->intent===null) return $this->outcome('lock_busy');
+        }
+        $g=$this->resumeBoundary($sameDay);
+        if ($g['decision']==='admitted') $this->snapshotSuspended=false;
+        return $g;
+    }
     // Optional engine hook checks priority only. All actual HTTP calls must
     // use the guarded budget, which preserves exact deadline/quota reasons.
     public function mayContinue():bool
@@ -212,6 +288,7 @@ final class PriorityCoordinator
     {
         if ($this->apiLock===null||$this->issued||$limit<1||$limit>$this->policy['window_limit']) throw new \LogicException('invalid_coordinated_budget');
         $this->issued=true;$epoch=$this->epoch;
+        $this->boundaryRecoveryUsed=false;
         $this->resourceMetrics=new ApiResourceMetrics();
         return new RequestBudget($limit,function()use($epoch,$beforeRequest){$this->reserve($epoch,$beforeRequest);},function(?string $retry,array $limits)use($epoch){$this->publish429($epoch,$retry,$limits);},
             function(int $status,array $limits)use($epoch){$this->observeResponse($epoch,$status,$limits);});
@@ -263,7 +340,7 @@ final class PriorityCoordinator
     public function resourceMetrics():ApiResourceMetrics { return clone $this->resourceMetrics; }
     public function lastRateLimitObservation():?array { return $this->lastRateLimitObservation; }
     private function activeEpoch(int $epoch):void
-    { if ($this->apiLock===null||$this->epoch!==$epoch||$this->poisoned) throw new ApiFailure('coordination_error'); }
+    { if ($this->snapshotSuspended||$this->apiLock===null||$this->epoch!==$epoch||$this->poisoned) throw new ApiFailure('coordination_error'); }
     private function monotonicNow():int
     {
         $n=($this->mono)();
@@ -385,7 +462,7 @@ final class PriorityCoordinator
     {
         self::release($this->apiLock);self::release($this->intent);
         if ($this->priority>0) $this->lastLane=$this->priority;
-        $this->priority=0;$this->issued=false;$this->pacingAnchorNs=null;
+        $this->priority=0;$this->issued=false;$this->snapshotSuspended=false;$this->pacingAnchorNs=null;
     }
     public function close():void
     { $this->leaveLane();self::release($this->groupLock);$this->closed=true; }

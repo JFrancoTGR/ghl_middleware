@@ -2,6 +2,11 @@
 declare (strict_types = 1);
 
 return array_replace(require dirname(__DIR__) . '/lib/sync_v3/defaults.php', [
+    'runner'             => [
+        'admission_wait_ms'    => 30000,
+        'retry_seconds'        => 60,
+        'review_retry_seconds' => 300,
+    ],
     'productive_enabled' => true,
     'project_id'         => 1,
     'ghl_location_id'    => '2cOAVW7auz2agTWyCnxF',

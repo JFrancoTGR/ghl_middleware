@@ -34,6 +34,10 @@ final class RunMetrics
     private int $latencyCount = 0;
     private int $latencySum = 0;
     private ?int $latencyMax = null;
+    private array $admission = [];
+    private array $boundaryRecovery = [];
+    private array $snapshotRefresh = [];
+    private bool $nextLaneAllowed = false;
 
     public function __construct(string $mode, int $budget, ?callable $clock = null)
     {
@@ -118,6 +122,53 @@ final class RunMetrics
     }
     public function captureApiResources(ApiResourceMetrics $resources):void
     { $this->apiResources=clone $resources; }
+    // B1-only telemetry. Keep the legacy summary unchanged when disabled.
+    public function setAdmission(array $admission):void
+    {
+        $keys=['admission_elapsed_ms','admission_retries','admission_priority_retries','admission_priority_recovered'];
+        if (array_keys($admission)!==$keys||$this->admission!==[]) throw new \LogicException('invalid_admission_metrics');
+        foreach ($admission as $value) if (!is_int($value)||$value<0) throw new \LogicException('invalid_admission_metrics');
+        if ($admission['admission_priority_retries']>$admission['admission_retries']||$admission['admission_priority_recovered']>1) throw new \LogicException('invalid_admission_metrics');
+        $this->admission=$admission;
+    }
+    // One B2a boundary pause per lane; absent on legacy/no-pause paths.
+    public function setBoundaryRecovery(array $recovery):void
+    {
+        if (array_keys($recovery)!==['boundary_wait_ms','boundary_retries','boundary_recovered']||$this->boundaryRecovery!==[]) throw new \LogicException('invalid_boundary_metrics');
+        foreach ($recovery as $v) if (!is_int($v)||$v<0) throw new \LogicException('invalid_boundary_metrics');
+        if ($recovery['boundary_recovered']>1) throw new \LogicException('invalid_boundary_metrics');
+        $this->boundaryRecovery=$recovery;
+    }
+    // Keep the initial fetch identity for existing log aggregators. A second
+    // distinct fetch is explicit and may be shared with the following lane.
+    public function beginSnapshotRefresh():void
+    {
+        if ($this->snapshotRefresh!==[]) throw new \LogicException('snapshot_refresh_already_started');
+        $this->snapshotRefresh=['snapshot_refresh_attempted'=>1,'snapshot_refresh_fetch_id'=>null,
+            'snapshot_refresh_records'=>null,'snapshot_refresh_fetch_ms'=>null,'snapshot_refresh_bytes'=>null,
+            'snapshot_refresh_requests'=>0,'snapshot_refresh_pages'=>0,'snapshot_refresh_readmitted'=>0];
+    }
+    public function setSnapshotRefreshFetch(string $id,int $records,int $ms,int $bytes,int $requests,int $pages):void
+    {
+        if ($this->snapshotRefresh===[]||$this->snapshotRefresh['snapshot_refresh_fetch_id']!==null||
+            !preg_match('/^[a-f0-9]{32}$/D',$id)||$id===($this->fetch['capisoft_fetch_id']??null)||min($records,$ms,$bytes,$requests,$pages)<0) throw new \LogicException('invalid_snapshot_refresh_fetch');
+        $this->snapshotRefresh=array_replace($this->snapshotRefresh,['snapshot_refresh_fetch_id'=>$id,'snapshot_refresh_records'=>$records,
+            'snapshot_refresh_fetch_ms'=>$ms,'snapshot_refresh_bytes'=>$bytes,'snapshot_refresh_requests'=>$requests,'snapshot_refresh_pages'=>$pages]);
+    }
+    public function setSnapshotRefreshFailure(int $requests):void
+    {
+        if ($this->snapshotRefresh===[]||$this->snapshotRefresh['snapshot_refresh_fetch_id']!==null||$requests<0) throw new \LogicException('invalid_snapshot_refresh_failure');
+        $this->snapshotRefresh['snapshot_refresh_requests']=$requests;
+    }
+    public function markSnapshotReadmitted():void
+    {
+        if (($this->snapshotRefresh['snapshot_refresh_fetch_id']??null)===null) throw new \LogicException('snapshot_not_refreshed');
+        $this->snapshotRefresh['snapshot_refresh_readmitted']=1;
+    }
+    // Permission to try the next lane; not proof of admission or service.
+    public function markNextLaneAllowed():void
+    { $this->nextLaneAllowed=true; }
+
     // Age is optional until the checkpoint stores a trustworthy first-pending timestamp.
     public function setPending(int $count, ?int $oldestAgeSeconds = null): void
     {
@@ -158,6 +209,7 @@ final class RunMetrics
                 'first_seen_to_synced_sum_ms'=>$this->latencySum,
                 'first_seen_to_synced_avg_ms'=>$this->latencyCount > 0 ? round($this->latencySum / $this->latencyCount,2) : null,
                 'first_seen_to_synced_max_ms'=>$this->latencyMax,
-            ] + $this->apiResources->summary();
+            ] + $this->apiResources->summary() + $this->admission + $this->boundaryRecovery + $this->snapshotRefresh
+                + ($this->nextLaneAllowed?['next_lane_allowed_after_deferral'=>1]:[]);
     }
 }

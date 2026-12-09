@@ -18,7 +18,7 @@ final class JsonlLogger
         'partially_applied','verification_required',
     ];
     private const STOP_REASONS = [
-        'cycle_complete','batch_limit','budget_exhausted','rate_limited','priority_yield',
+        'cycle_complete','batch_limit','budget_exhausted','rate_limited','priority_yield','snapshot_yield',
         'lock_busy','no_eligible_records','pending_only','capisoft_error','storage_error',
         'lookup_error','write_error','unexpected_error','day_changed','deadline','completed',
         'shared_budget_exhausted','cooldown_required','coordination_error',

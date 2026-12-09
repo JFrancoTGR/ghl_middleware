@@ -2,9 +2,13 @@
 declare(strict_types=1);
 
 return array_replace(require dirname(__DIR__) . '/lib/sync_v3/defaults.php', array (
-  'productive_enabled' => false,
+  'runner' => array (
+    'admission_wait_ms' => 30000,
+    'retry_seconds' => 60,
+    'review_retry_seconds' => 300,
+  ),
+  'productive_enabled' => true,
   'project_id' => 2,
-  'since_date' => '2025-12-01',
   'ghl_location_id' => '2cOAVW7auz2agTWyCnxF',
   'ghl_pipeline_id' => 'MTUZz0ZEQial6a52574i',
   'ghl_stage_field_id' => '9akn1HKwx4LzwwKING1w',
