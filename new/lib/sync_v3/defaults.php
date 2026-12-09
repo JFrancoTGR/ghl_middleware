@@ -25,5 +25,7 @@ return [
         'snapshot_refresh_wait_ms'=>0,
         // B3: allow P4 to seek service after a safe local P3 deferral.
         'historical_lane_independence'=>false,
+        // C3b: observational memory; requires the certified readiness probe.
+        'service_memory_enabled'=>false,
         'adaptive_cooldown_enabled'=>true,'adaptive_burst_enabled'=>true,'burst_slow_threshold_pct'=>50,'burst_pause_threshold_pct'=>20,'burst_slow_interval_ms'=>500],
 ];

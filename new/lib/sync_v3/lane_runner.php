@@ -81,7 +81,7 @@ final class LaneRunner
     // are persisted. Caller holds project and admitted lane locks throughout.
     public static function run(CheckpointStore $store,array $rows,string $day,string $lane,string $mode,
         RequestBudget $budget,RunMetrics $metrics,JsonlLogger $log,callable $reconcile,callable $gate,
-        callable $now,array $policy,int $batch,?array &$continuation=null): array
+        callable $now,array $policy,int $batch,?array &$continuation=null,?ServiceObserver $observer=null): array
     {
         $s=$store->load(); $s=Checkpoint::beginDay($s,$day);
         $s=$store->save($s,$s['revision']);
@@ -133,6 +133,8 @@ final class LaneRunner
             }
             // Persist before logging and before releasing priority resources.
             $s=$store->save($s,$s['revision']);
+            // Only credit a result after its final checkpoint is durable.
+            if ($observer!==null) $observer->recordCommitted($result);
             $log->decision($id,$decision,$result['http']??null);
             $uncertain=false;
             foreach ($result['results'] as $write) if ($write['decision']==='verification_required'||$write['reason']==='write_verification_required') $uncertain=true;

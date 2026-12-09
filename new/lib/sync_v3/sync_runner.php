@@ -7,6 +7,7 @@ require_once __DIR__ . '/partition.php';
 require_once __DIR__ . '/lane_runner.php';
 require_once __DIR__ . '/admission_retry.php';
 require_once __DIR__ . '/snapshot_handoff.php';
+require_once __DIR__ . '/service_observer.php';
 
 // All processes must use ONE private root. A per-project snapshot lock prevents
 // two groups from migrating checkpoints using competing CAPISoft snapshots.
@@ -53,6 +54,8 @@ final class SyncRunner
         }
         $independent=array_key_exists('historical_lane_independence',$config['coordination'])?$config['coordination']['historical_lane_independence']:false;
         if (!is_bool($independent)||($independent&&!$snapshotEnabled)) throw new \InvalidArgumentException('invalid_lane_independence_policy');
+        $memory=array_key_exists('service_memory_enabled',$config['coordination'])?$config['coordination']['service_memory_enabled']:false;
+        if (!is_bool($memory)||($memory&&($config['coordination']['demand_aware_admission']??false)!==true)) throw new \InvalidArgumentException('invalid_service_memory_policy');
         foreach (Checkpoint::LANES as $lane) {
             $limit=$config['budgets'][$lane]??null;
             $minimum=strpos($lane,'stage_')===0?17:12;
@@ -164,6 +167,23 @@ final class SyncRunner
             usleep(50000);
         } while (true);
     }
+    // Reuse the exact admission probe; memory never performs its own scan.
+    private static function probeDemand(CheckpointStore $store,array $rows,string $day,int $now,int $batch,array $seen,int $retries,?ServiceObserver $observer):bool
+    {
+        $runnable=LaneRunner::hasRunnableWork($store,$rows,$day,$now,$batch,$seen,$retries);
+        if ($observer!==null) $observer->probe($runnable,$now);
+        return $runnable;
+    }
+    // Called only after releasing the API and lane intent. Group exclusion
+    // stays held so the next same-lane invocation cannot overtake this batch.
+    private static function flushMemory(ServiceObserver $observer,RunMetrics $metrics):void
+    {
+        try { $metrics->setServiceMemory($observer->flush()); }
+        catch (\Throwable $ignored) {
+            $metrics->setServiceMemory(['status'=>'storage_error','observations_captured'=>0,
+                'observations_persisted'=>0,'capture_errors'=>0,'revision'=>null,'evidence_counts'=>[]]);
+        }
+    }
     // No network calls until duplicate/group and project snapshot locks acquired.
     // Tests may use a productive mode ONLY with injected mock transports; the CLI
     // independently enforces the deployment activation guard.
@@ -172,9 +192,10 @@ final class SyncRunner
         if (!in_array($group,['daily','historical'],true)||!in_array($mode,['dry_run','productive'],true)||!in_array($level,['normal','debug'],true)) throw new \InvalidArgumentException('invalid_runner_mode');
         $c=$this->config;$project=$c['project_id'];
         $demandAware=($c['coordination']['demand_aware_admission']??false)===true;
+        $memoryEnabled=($c['coordination']['service_memory_enabled']??false)===true;
         $out=['ok'=>true,'project_id'=>$project,'group'=>$group,'mode'=>$mode,'run_id'=>bin2hex(random_bytes(16)),
             'capisoft_fetches'=>0,'capisoft_requests'=>0,'capisoft_pages'=>0,'capisoft_page_size'=>CapisoftClient::PAGE_SIZE,'fetch_id'=>null,'today'=>null,'partition_stats'=>null,'lane_counts'=>null,'handoff'=>null,'lanes'=>[],'ghl_requests'=>0,'stop_reason'=>null];
-        $coord=null;$lock=null;$snapshot=null;$snapshotYield=null;$logger=null;$metrics=null;$budget=null;$phase='storage_error';
+        $coord=null;$lock=null;$snapshot=null;$snapshotYield=null;$logger=null;$metrics=null;$budget=null;$phase='storage_error';$observer=null;
         $refreshWait=$group==='historical'?($c['coordination']['snapshot_refresh_wait_ms']??0):0;
         $refreshUsed=false;$refreshFetching=false;$refreshEnd=null;
         $independent=$group==='historical'&&($c['coordination']['historical_lane_independence']??false)===true;
@@ -219,6 +240,8 @@ final class SyncRunner
                 }
                 $metrics->setPending(count($stores[$lane]->load()['pending']));
                 $logger=new JsonlLogger($logs,$project,$lane,$mode,$level);$logger->start();
+                $observer=$memoryEnabled?new ServiceObserver($this->root,$c['ghl_location_id'],$project,$lane,$mode,
+                    function():int{return $this->now()->getTimestamp();}):null;
                 $continuation=$refreshWait>0?['processed'=>0,'seen'=>[],'retry_budget'=>null,'retries'=>0]:null;
                 $admissionRecorded=false;$refreshEnd=null;
                 do {
@@ -239,13 +262,13 @@ final class SyncRunner
                         $result=['stop_reason'=>$stop,'abort_group'=>true];
                     } elseif ($snapshotYield!==null&&$snapshotYield()) {
                         $result=['stop_reason'=>'snapshot_yield','abort_group'=>true];
-                    } elseif ($demandAware&&!LaneRunner::hasRunnableWork($stores[$lane],$p['groups'][$lane],$day,$probeNow,$c['batch_size'],$continuation['seen']??[],$continuation['retries']??0)) {
+                    } elseif ($demandAware&&!self::probeDemand($stores[$lane],$p['groups'][$lane],$day,$probeNow,$c['batch_size'],$continuation['seen']??[],$continuation['retries']??0,$observer)) {
                         // Preserve the original checkpoint/cycle bookkeeping, but
                         // never publish intent, take api.lock or construct a GHL client.
                         $idleGuard=static function(){throw new \LogicException('unexpected_idle_work');};
                         $idleBudget=$budget??new RequestBudget($c['budgets'][$lane],$idleGuard);
                         $result=LaneRunner::run($stores[$lane],$p['groups'][$lane],$day,$lane,$mode,$idleBudget,$metrics,$logger,
-                            $idleGuard,$idleGuard,static function()use($probeNow){return $probeNow;},$c['runner'],$c['batch_size'],$continuation);
+                            $idleGuard,$idleGuard,static function()use($probeNow){return $probeNow;},$c['runner'],$c['batch_size'],$continuation,$observer);
                         $metrics->captureBudget($idleBudget);
                     } else {
                         $phase='coordination_error';
@@ -285,7 +308,7 @@ final class SyncRunner
                                     $safeLaneDeferral=in_array($g['decision'],['priority_yield','lock_busy'],true);
                                     return $g;
                                 },
-                                function(){return $this->now()->getTimestamp();},$c['runner'],$c['batch_size'],$continuation);
+                                function(){return $this->now()->getTimestamp();},$c['runner'],$c['batch_size'],$continuation,$observer);
                             $metrics->captureBudget($budget);
                             $metrics->captureApiResources($coord->resourceMetrics());
                         }
@@ -341,11 +364,14 @@ final class SyncRunner
                     in_array($result['stop_reason'],['priority_yield','lock_busy'],true)&&$refreshEnd===null&&
                     $snapshot!==null&&$snapshot->ownsSnapshot()&&$this->day()===$day&&!$coord->snapshotDeadlineReached()&&!$snapshotYield();
                 if ($continueLane) $metrics->markNextLaneAllowed();
+                if ($observer!==null) {
+                    $coord->leaveLane();self::flushMemory($observer,$metrics);$observer=null;
+                }
                 $logger->end($metrics,$result['stop_reason']);
                 $out['lanes'][$lane]=['stop_reason'=>$result['stop_reason'],'run_id'=>$logger->runId()]+$metrics->summary();
                 $out['ghl_requests']+=$budget===null?0:$budget->used();
                 $logger=null;$metrics=null;$budget=null;
-                // Only release once the lane has saved its progress and RUN_END.
+                // Legacy ordering stays unchanged; memory mode released above.
                 $coord->leaveLane();
                 if ($result['stop_reason']==='snapshot_yield') {
                     // A second yield or expired recovery ends this invocation.
@@ -378,6 +404,9 @@ final class SyncRunner
                     if ($budget!==null) {
                         $metrics->captureBudget($budget);
                         $metrics->captureApiResources($coord->resourceMetrics());
+                    }
+                    if ($observer!==null) {
+                        $coord->leaveLane();self::flushMemory($observer,$metrics);$observer=null;
                     }
                     try { if ($snapshot!==null&&!$snapshot->ownsSnapshot()) $metrics->clearPendingMeasurement();else $metrics->setPending(count($stores[$lane]->load()['pending'])); }
                     catch (\Throwable $ignored) { $metrics->clearPendingMeasurement(); }

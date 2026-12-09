@@ -38,6 +38,7 @@ final class RunMetrics
     private array $boundaryRecovery = [];
     private array $snapshotRefresh = [];
     private bool $nextLaneAllowed = false;
+    private ?array $serviceMemory = null;
 
     public function __construct(string $mode, int $budget, ?callable $clock = null)
     {
@@ -169,6 +170,24 @@ final class RunMetrics
     public function markNextLaneAllowed():void
     { $this->nextLaneAllowed=true; }
 
+    // C3b: fixed observer report, present only when opted in. No raw engine data.
+    public function setServiceMemory(array $report):void
+    {
+        if (array_keys($report)!==['status','observations_captured','observations_persisted','capture_errors','revision','evidence_counts']||
+            !in_array($report['status'],['persisted','no_evidence','lock_busy','stale_observation','storage_error','capture_error'],true)) throw new \InvalidArgumentException('invalid_service_memory_metrics');
+        foreach (['observations_captured','observations_persisted','capture_errors'] as $key) {
+            if (!is_int($report[$key])||$report[$key]<0) throw new \InvalidArgumentException('invalid_service_memory_metrics');
+        }
+        $persisted=$report['status']==='persisted';
+        if ($report['observations_captured']>1024||($persisted
+                ?($report['observations_persisted']<1||$report['observations_captured']!==$report['observations_persisted']||!is_int($report['revision'])||$report['revision']<$report['observations_persisted']||$report['capture_errors']!==0)
+                :($report['observations_persisted']!==0||$report['revision']!==null))||!is_array($report['evidence_counts'])) throw new \InvalidArgumentException('invalid_service_memory_metrics');
+        $kinds=['demand_unknown','demand_runnable','demand_idle','verified_aligned','verified_changed','simulated','protected','review_required',
+            'verification_pending','resource_deferred','access_error','retry_required','invalid_evidence','unclassified'];
+        foreach ($report['evidence_counts'] as $kind=>$count) if (!in_array($kind,$kinds,true)||!is_int($count)||$count<1) throw new \InvalidArgumentException('invalid_service_memory_metrics');
+        $this->serviceMemory=$report;
+    }
+
     // Age is optional until the checkpoint stores a trustworthy first-pending timestamp.
     public function setPending(int $count, ?int $oldestAgeSeconds = null): void
     {
@@ -210,6 +229,7 @@ final class RunMetrics
                 'first_seen_to_synced_avg_ms'=>$this->latencyCount > 0 ? round($this->latencySum / $this->latencyCount,2) : null,
                 'first_seen_to_synced_max_ms'=>$this->latencyMax,
             ] + $this->apiResources->summary() + $this->admission + $this->boundaryRecovery + $this->snapshotRefresh
-                + ($this->nextLaneAllowed?['next_lane_allowed_after_deferral'=>1]:[]);
+                + ($this->nextLaneAllowed?['next_lane_allowed_after_deferral'=>1]:[])
+                + ($this->serviceMemory===null?[]:['service_memory'=>$this->serviceMemory]);
     }
 }
