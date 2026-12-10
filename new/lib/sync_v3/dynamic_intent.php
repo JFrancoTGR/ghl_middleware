@@ -21,6 +21,7 @@ final class DynamicIntent
     private $intent=null;
     private $lease=null;
     private ?string $id=null;
+    private ?array $publication=null;
 
     public function __construct(string $coordinationRoot,string $location,int $project,string $lane)
     {
@@ -35,6 +36,10 @@ final class DynamicIntent
         $this->nominal=$this->dir.DIRECTORY_SEPARATOR.'intent-'.$suffix.'-lane.lock';
         $this->prefix=$this->dir.DIRECTORY_SEPARATOR.'adaptive-'.$suffix;
     }
+    // Owner-local immutable envelope. Not an arbitration result or proof of
+    // external storage integrity; no reader lock or disk access is needed.
+    public function ownedPublication():?array
+    {return is_resource($this->intent)&&is_resource($this->lease)?$this->publication:null;}
     public function nominalPath():string {return $this->nominal;}
     public function metadataPath():string {return $this->prefix.'.json';}
     public function guardPath():string {return $this->prefix.'.guard';}
@@ -184,7 +189,8 @@ final class DynamicIntent
             $this->lease=self::lock($this->leasePath($id),LOCK_EX,true,true);
             if ($this->lease===null) throw new \RuntimeException('dynamic_intent_storage_error');
             $this->id=$id;
-            $this->atomicWrite(['schema'=>1,'intent_id'=>$id,'published_at'=>$now,'expires_at'=>self::expiry($decision),'decision'=>$decision]);
+            $m=['schema'=>1,'intent_id'=>$id,'published_at'=>$now,'expires_at'=>self::expiry($decision),'decision'=>$decision];
+            $this->atomicWrite($m);$this->publication=$m;
             $ok=true;return true;
         } finally {
             if (!$ok) $this->drop();
@@ -229,7 +235,7 @@ final class DynamicIntent
     }
     private function drop():void
     {
-        self::unlock($this->lease);self::unlock($this->intent);$this->id=null;
+        self::unlock($this->lease);self::unlock($this->intent);$this->id=null;$this->publication=null;
     }
     // Never block on a reader. If the guard is busy, leave harmless orphan
     // files for the next publisher. Release liveness before nominal ownership.

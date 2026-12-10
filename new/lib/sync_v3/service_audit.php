@@ -74,6 +74,15 @@ final class ServiceMemoryAudit
         } finally { fclose($fp); }
     }
 
+    // D5b.2: single-scope committed read for the scheduler's observer. The
+    // same private-root, bounded-read and stable-sidecar rules apply as C5.
+    // No directory, lock, state or revision is created or modified here.
+    public static function readScope(string $root,string $location,int $project,string $lane,string $mode):array
+    {
+        [$status,$state]=self::read(self::root($root),$location,$project,$lane,$mode);
+        return ['status'=>$status,'state'=>$state];
+    }
+
     // One reference time for all rows; not a location-wide atomic snapshot.
     // If a writer commits newer evidence during the scan, do not invent ages.
     public static function collect(string $root,array $projects,string $mode,int $now):array

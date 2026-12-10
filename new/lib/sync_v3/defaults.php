@@ -10,6 +10,8 @@ return [
     'batch_size' => 30,
     // Live writes remain disabled until mapping/API/Hostinger QA is accepted.
     'productive_enabled' => false,
+    // Complete roster for the current CDMX location; never infer from active jobs.
+    'adaptive_project_roster' => [1,2,5,12,13,19],
     'runner' => ['admission_wait_ms'=>3000,'retry_seconds'=>60,'review_retry_seconds'=>300],
     // Provisional local ceiling, not a claim about GHL's contractual quota.
     'coordination' => ['window_limit'=>60,'window_seconds'=>60,'cooldown_fallback_seconds'=>60,'deadline_seconds'=>180,'min_request_interval_ms'=>250,
@@ -27,5 +29,11 @@ return [
         'historical_lane_independence'=>false,
         // C3b: observational memory; requires the certified readiness probe.
         'service_memory_enabled'=>false,
+        // Adaptive runtime remains OFF; explicit CLI opt-in and offline provisioning required.
+        'adaptive_priority_enabled'=>false,
+        'adaptive_priority_thresholds'=>['stage_daily'=>300,'terminal_daily'=>300,'stage_historical'=>900,'terminal_historical'=>1200],
+        'adaptive_max_promoted_grants'=>2,
+        'adaptive_max_promoted_requests'=>10,
+        'adaptive_requests_per_promotion'=>5,
         'adaptive_cooldown_enabled'=>true,'adaptive_burst_enabled'=>true,'burst_slow_threshold_pct'=>50,'burst_pause_threshold_pct'=>20,'burst_slow_interval_ms'=>500],
 ];

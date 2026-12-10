@@ -8,6 +8,7 @@ require_once __DIR__ . '/lane_runner.php';
 require_once __DIR__ . '/admission_retry.php';
 require_once __DIR__ . '/snapshot_handoff.php';
 require_once __DIR__ . '/service_observer.php';
+require_once __DIR__ . '/adaptive_runtime_config.php';
 
 // All processes must use ONE private root. A per-project snapshot lock prevents
 // two groups from migrating checkpoints using competing CAPISoft snapshots.
@@ -22,7 +23,7 @@ final class SyncRunner
     private string $ghlToken;
     private $clock;
 
-    public function __construct(array $config,string $root,CapisoftClient $capi,HttpClient $ghlHttp,string $ghlToken,?callable $clock=null)
+    public function __construct(array $config,string $root,CapisoftClient $capi,HttpClient $ghlHttp,string $ghlToken,?callable $clock=null,private ?array $adaptiveProjects=null)
     {
         $this->config=$config; $this->root=self::privateRoot($root); $this->capi=$capi;
         $this->ghlHttp=$ghlHttp; $this->ghlToken=$ghlToken;
@@ -56,6 +57,8 @@ final class SyncRunner
         if (!is_bool($independent)||($independent&&!$snapshotEnabled)) throw new \InvalidArgumentException('invalid_lane_independence_policy');
         $memory=array_key_exists('service_memory_enabled',$config['coordination'])?$config['coordination']['service_memory_enabled']:false;
         if (!is_bool($memory)||($memory&&($config['coordination']['demand_aware_admission']??false)!==true)) throw new \InvalidArgumentException('invalid_service_memory_policy');
+        if ($adaptiveProjects===null) AdaptiveRuntimeConfig::assertRuntimeDisabled($config['coordination']);
+        elseif (!AdaptiveRuntimeConfig::normalize($config['coordination'])['adaptive_priority_enabled']) throw new \InvalidArgumentException('adaptive_session_scope');
         foreach (Checkpoint::LANES as $lane) {
             $limit=$config['budgets'][$lane]??null;
             $minimum=strpos($lane,'stage_')===0?17:12;
@@ -202,8 +205,9 @@ final class SyncRunner
         try {
             $stateRoot=$this->directory('state');$logs=$this->directory('logs');$coordRoot=$this->directory('coordination');
             $phase='coordination_error';
+            $adaptive=$this->adaptiveProjects===null?null:new AdaptiveRuntimeSession($coordRoot,$c['ghl_location_id'],$project,$mode,$c['coordination'],$this->adaptiveProjects);
             $coord=new PriorityCoordinator($coordRoot,$c['ghl_location_id'],$project,$group,$c['coordination'],
-                function():int { return $this->now()->getTimestamp(); });
+                function():int { return $this->now()->getTimestamp(); },adaptive:$adaptive);
             if (!$coord->start()) { $out['stop_reason']='lock_busy';return $out; }
             $phase='storage_error';
             if (($c['coordination']['snapshot_handoff_enabled']??false)===true) {
@@ -272,6 +276,19 @@ final class SyncRunner
                         $metrics->captureBudget($idleBudget);
                     } else {
                         $phase='coordination_error';
+                        if ($adaptive!==null) {
+                            $coord->bindAdaptiveLane($lane,$observer,function(int $now)use($stores,$lane,$p,$day,$c,$continuation,$observer):bool {
+                                if ((new \DateTimeImmutable('@'.$now))->setTimezone(new \DateTimeZone($c['timezone']))->format('Y-m-d')!==$day) return false;
+                                return self::probeDemand($stores[$lane],$p['groups'][$lane],$day,$now,$c['batch_size'],$continuation['seen']??[],$continuation['retries']??0,$observer);
+                            },static function(int $now)use($stores,$lane):bool {
+                                // A prior mid-record yield may have spent a full promoted grant.
+                                // Let due durable recovery run with the original nominal budget.
+                                foreach ($stores[$lane]->load()['pending'] as $pending) {
+                                    if ($pending['retry_at']<=$now&&in_array($pending['reason'],['priority_yield','in_progress','verification_required','partially_applied','write_error','lookup_error'],true)) return true;
+                                }
+                                return false;
+                            });
+                        }
                         $g=$budget!==null
                             ?$this->resumeSnapshotApi($coord,$lane,$day,$refreshEnd,$snapshotYield)
                             :$this->enter($coord,$lane,$day,$snapshotYield,$refreshEnd);
@@ -388,6 +405,7 @@ final class SyncRunner
             }
             $out['stop_reason']=$out['stop_reason']??'completed';
             if (in_array($out['stop_reason'],['coordination_error','write_error','lookup_error'],true)) $out['ok']=false;
+            if ($adaptive!==null) $out['adaptive']=$adaptive->summary();
             return $out;
         } catch (\Throwable $e) {
             $out['ok']=false;$out['stop_reason']=$e instanceof RunnerEngineFailure?'unexpected_error':$phase;
@@ -414,11 +432,13 @@ final class SyncRunner
                     $out['lanes'][$lane]=['stop_reason'=>$out['stop_reason'],'run_id'=>$logger->runId()]+$metrics->summary();
                 } catch (\Throwable $ignored) { $out['log_incomplete']=true; }
             }
+            if (isset($adaptive)) $out['adaptive']=$adaptive->summary();
             return $out;
         } finally {
-            if ($coord!==null) $coord->close();
-            if ($snapshot!==null) $snapshot->close();
-            if (is_resource($lock)) { flock($lock,LOCK_UN);fclose($lock); }
+            try {if ($coord!==null) $coord->close();} finally {
+                if ($snapshot!==null) $snapshot->close();
+                if (is_resource($lock)) { flock($lock,LOCK_UN);fclose($lock); }
+            }
         }
     }
 }
@@ -434,7 +454,13 @@ function syncCli(array $argv,array $config,string $group): int
     }
     if (!in_array($mode,['dry_run','productive'],true)||!in_array($level,['normal','debug'],true)) { fwrite(STDERR,"SYNC_V3_INVALID_ARGUMENT\n");return 2; }
     if ($mode==='productive'&&(($config['productive_enabled']??false)!==true||getenv('SYNC_V3_ALLOW_PRODUCTIVE')!=='1')) { fwrite(STDERR,"SYNC_V3_PRODUCTIVE_DISABLED\n");return 2; }
-    $runner=new SyncRunner($config,\env_required('SYNC_V3_STORAGE_ROOT'),new CapisoftClient(new HttpClient(),\env_required('CAPISOFT_TOKEN')),new HttpClient(),\env_required('GHL_TOKEN'));
+    $adaptiveProjects=null;
+    if (AdaptiveRuntimeConfig::normalize($config['coordination'])['adaptive_priority_enabled']) {
+        if (getenv('SYNC_V3_ALLOW_ADAPTIVE')!=='1') {fwrite(STDERR,"SYNC_V3_ADAPTIVE_DISABLED\n");return 2;}
+        $adaptiveProjects=$config['adaptive_project_roster']??null;
+        if (!is_array($adaptiveProjects)||!$adaptiveProjects) {fwrite(STDERR,"SYNC_V3_ADAPTIVE_ROSTER_REQUIRED\n");return 2;}
+    }
+    $runner=new SyncRunner($config,\env_required('SYNC_V3_STORAGE_ROOT'),new CapisoftClient(new HttpClient(),\env_required('CAPISOFT_TOKEN')),new HttpClient(),\env_required('GHL_TOKEN'),adaptiveProjects:$adaptiveProjects);
     $result=$runner->run($group,$mode,$level);
     echo json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES),PHP_EOL;
     return $result['ok']?0:1;
