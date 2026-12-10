@@ -12,7 +12,7 @@ return [
     'productive_enabled' => false,
     // Complete roster for the current CDMX location; never infer from active jobs.
     'adaptive_project_roster' => [1,2,5,12,13,19],
-    'runner' => ['admission_wait_ms'=>3000,'retry_seconds'=>60,'review_retry_seconds'=>300],
+    'runner' => ['admission_wait_ms'=>30000,'retry_seconds'=>60,'review_retry_seconds'=>300],
     // Provisional local ceiling, not a claim about GHL's contractual quota.
     'coordination' => ['window_limit'=>60,'window_seconds'=>60,'cooldown_fallback_seconds'=>60,'deadline_seconds'=>180,'min_request_interval_ms'=>250,
         // Local QA opt-in; enable for ALL runners in a location together.
