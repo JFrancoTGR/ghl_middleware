@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 return array_replace(require dirname(__DIR__) . '/lib/sync_v3/defaults.php', array (
-  'productive_enabled' => false,
+  'productive_enabled' => true,
   'project_id' => 5,
   'ghl_location_id' => '2cOAVW7auz2agTWyCnxF',
   'ghl_pipeline_id' => 'mBsz4BC5Yw9yVf9cfdZj',
