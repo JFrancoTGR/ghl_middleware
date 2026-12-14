@@ -4,6 +4,7 @@ namespace SyncV3;
 
 require_once __DIR__ . '/http_client.php';
 require_once __DIR__ . '/request_budget.php';
+require_once __DIR__ . '/diagnostics.php';
 
 // Read operations plus explicitly enabled, narrowly scoped reconciliation writes.
 // POST /contacts/search is a read operation. Default mode never sends a PUT.
@@ -178,21 +179,23 @@ final class GhlClient
         try {
             $r = $this->requestRaw('PUT', $path, $payload);
         } catch (ApiFailure $e) {
-            if ($e->status === 0 && in_array($e->reason, ['budget_exhausted','shared_budget_exhausted','priority_yield','deadline','coordination_error','day_changed'], true)) return $this->writeResult('deferred', $e->reason, false, 0, $e->retryAfter);
-            if ($e->reason === 'coordination_error' && $e->status === 429) return $this->writeResult('rate_limited', $e->reason, true, 429, $e->retryAfter);
-            if ($e->reason === 'cooldown_required') return $this->writeResult('rate_limited', $e->reason, false, 0, $e->retryAfter);
-            if ($e->reason === 'rate_limit') return $this->writeResult('rate_limited', $e->reason, true, $e->status, $e->retryAfter);
+            $diagnostic=['diagnostic'=>DiagnosticContext::fromException('reconciliation','write_'.$kind,$e)];
+            if ($e->status === 0 && in_array($e->reason, ['budget_exhausted','shared_budget_exhausted','priority_yield','deadline','coordination_error','day_changed'], true)) return $this->writeResult('deferred', $e->reason, false, 0, $e->retryAfter)+$diagnostic;
+            if ($e->reason === 'coordination_error' && $e->status === 429) return $this->writeResult('rate_limited', $e->reason, true, 429, $e->retryAfter)+$diagnostic;
+            if ($e->reason === 'cooldown_required') return $this->writeResult('rate_limited', $e->reason, false, 0, $e->retryAfter)+$diagnostic;
+            if ($e->reason === 'rate_limit') return $this->writeResult('rate_limited', $e->reason, true, $e->status, $e->retryAfter)+$diagnostic;
             if ($e->reason === 'http_error' && in_array($e->status, [400,401,403,404,422], true)) {
-                return $this->writeResult('rejected', 'http_error', true, $e->status);
+                return $this->writeResult('rejected', 'http_error', true, $e->status)+$diagnostic;
             }
             // Timeout, unknown transport, 5xx, malformed successful response:
             // do not retry, and prevent further writes on this client instance.
             $this->writeBlocked = true;
-            return $this->writeResult('verification_required', $e->reason, true, $e->status);
+            return $this->writeResult('verification_required', $e->reason, true, $e->status)+$diagnostic;
         } catch (\Throwable $e) {
             // No exception text or response body exposed. Caller must stop and reconcile again.
             $this->writeBlocked = true;
-            return $this->writeResult('verification_required', 'unexpected_write_failure', true);
+            return $this->writeResult('verification_required', 'unexpected_write_failure', true)+
+                ['diagnostic'=>DiagnosticContext::fromException('reconciliation','write_'.$kind,$e)];
         }
         if (!$this->matchesWrite($kind, $id, $payload, $r['json'])) {
             $this->writeBlocked = true;

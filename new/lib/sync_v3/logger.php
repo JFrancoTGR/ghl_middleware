@@ -4,6 +4,7 @@ namespace SyncV3;
 
 require_once __DIR__ . '/checkpoint.php';
 require_once __DIR__ . '/metrics.php';
+require_once __DIR__ . '/diagnostics.php';
 
 // Fixed schemas only: no arbitrary context, API bodies, email, phone or secrets.
 // Root must be pre-created in private storage (outside the document root).
@@ -103,23 +104,37 @@ final class JsonlLogger
         if ($this->started) throw new \LogicException('log_run_already_started');
         $this->emit('RUN_START','info',[]); $this->started = true;
     }
-    public function decision(int $id,string $decision,?int $http = null): void
+    public function decision(int $id,string $decision,?int $http = null,?array $result = null): void
     {
         $this->active(); self::validateIds($id,$http); self::code($decision,self::DECISIONS);
         $routine = in_array($decision,['resolved','already_aligned'],true);
         if ($routine && $this->level !== 'debug') return;
-        $this->emit('RECORD_DECISION',$routine ? 'debug' : 'info',['capisoft_id'=>$id,'decision'=>$decision,'http'=>$http]);
+        $fields=['capisoft_id'=>$id,'decision'=>$decision,'http'=>$http];
+        if ($result!==null) $fields['diagnostic']=DiagnosticContext::recordContext($result);
+        $this->emit('RECORD_DECISION',$routine ? 'debug' : 'info',$fields);
     }
-    public function error(string $code,?int $id = null,?int $http = null): void
+    public function error(string $code,?int $id = null,?int $http = null,?array $diagnostic = null): void
     {
         $this->active(); self::validateIds($id,$http); self::code($code,self::ERROR_CODES);
-        $this->emit('RUN_ERROR','error',['code'=>$code,'capisoft_id'=>$id,'http'=>$http]);
+        $fields=['code'=>$code,'capisoft_id'=>$id,'http'=>$http];
+        if ($diagnostic!==null) $fields['diagnostic']=DiagnosticContext::sanitizeException($diagnostic);
+        $this->emit('RUN_ERROR','error',$fields);
     }
     public function priorityYield(int $toPriority): void
     {
         $this->active();
         if ($toPriority < 1 || $toPriority >= $this->priority) throw new \InvalidArgumentException('invalid_yield_priority');
         $this->emit('PRIORITY_YIELD','info',['to_priority'=>$toPriority]);
+    }
+    // Adaptive arbitration compares effective priorities and can yield to a
+    // peer or a protected lane. Keep the legacy contract strict.
+    public function adaptivePriorityYield(?int $target,string $reason): void
+    {
+        $this->active();
+        $context=DiagnosticContext::yieldContext($this->priority,$target,true);
+        if ($context['diagnostic_code']!=='yield_context_valid') throw new \InvalidArgumentException('invalid_yield_priority');
+        $this->emit('PRIORITY_YIELD','info',['to_priority'=>$target,'priority_basis'=>'effective',
+            'adaptive_reason'=>DiagnosticContext::safeCode($reason)??'unclassified_reason','diagnostic'=>$context]);
     }
     public function end(RunMetrics $metrics,string $stopReason): void
     {

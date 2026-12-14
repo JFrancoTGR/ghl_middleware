@@ -39,7 +39,7 @@ final class RequestBudget
         catch (\Throwable $e) {
             // A response was already received. Do not misclassify a post-PUT
             // observer failure as a preflight deferral or retry the mutation.
-            throw new ApiFailure('response_observation_failed', $status);
+            throw new ApiFailure('response_observation_failed', $status,null,[],$e);
         }
     }
     public function used(): int { return $this->used; }

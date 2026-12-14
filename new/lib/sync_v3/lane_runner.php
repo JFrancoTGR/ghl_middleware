@@ -135,7 +135,7 @@ final class LaneRunner
             $s=$store->save($s,$s['revision']);
             // Only credit a result after its final checkpoint is durable.
             if ($observer!==null) $observer->recordCommitted($result);
-            $log->decision($id,$decision,$result['http']??null);
+            $log->decision($id,$decision,$result['http']??null,$result);
             $uncertain=false;
             foreach ($result['results'] as $write) if ($write['decision']==='verification_required'||$write['reason']==='write_verification_required') $uncertain=true;
             if ($uncertain) { $stop='write_error'; $abortGroup=true; break; }
@@ -161,6 +161,9 @@ final class LaneRunner
     {
         $map=['priority_yield'=>'priority_yields','shared_budget_exhausted'=>'shared_budget_deferrals','cooldown_required'=>'cooldown_deferrals','deadline'=>'deadline_deferrals','coordination_error'=>'coordination_errors','day_changed'=>'day_change_deferrals'];
         if (isset($map[$g['decision']])) $metrics->increment($map[$g['decision']]);
-        if ($g['decision']==='priority_yield'&&isset($g['yield_to'])) $log->priorityYield($g['yield_to']);
+        if ($g['decision']==='priority_yield') {
+            if (is_string($g['adaptive_reason']??null)) $log->adaptivePriorityYield($g['yield_to']??null,$g['adaptive_reason']);
+            elseif (isset($g['yield_to'])) $log->priorityYield($g['yield_to']);
+        }
     }
 }

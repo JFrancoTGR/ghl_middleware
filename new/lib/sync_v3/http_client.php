@@ -8,14 +8,18 @@ final class ApiFailure extends \RuntimeException
     public int $status;
     public ?string $retryAfter;
     public array $rateLimits;
+    public ?string $diagnosticOperation;
 
     public function __construct(
         string $reason,
         int $status = 0,
         ?string $retryAfter = null,
-        array $rateLimits = []
+        array $rateLimits = [],
+        ?\Throwable $previous = null,
+        ?string $diagnosticOperation = null
     ) {
-        parent::__construct($reason . ' HTTP=' . $status);
+        parent::__construct($reason . ' HTTP=' . $status, 0, $previous);
+        $this->diagnosticOperation = $diagnosticOperation;
         $this->reason     = $reason;
         $this->status     = $status;
         $this->retryAfter = $retryAfter;

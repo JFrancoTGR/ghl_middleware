@@ -415,7 +415,8 @@ final class SyncRunner
                 if ($phase!=='capisoft_error'&&$e->reason==='coordination_error') $out['stop_reason']='coordination_error';
             }
             if ($budget!==null) $out['ghl_requests']+=$budget->used();
-            // Never include exception text, stack traces, raw source or identifiers.
+            // Preserve only allowlisted diagnostic codes, including before RUN_START.
+            $out['diagnostic']=DiagnosticContext::runnerException($phase,$e);
             // Best effort RUN_END; storage/log errors must not permit later writes.
             if ($logger!==null&&$metrics!==null) {
                 try {
@@ -428,9 +429,9 @@ final class SyncRunner
                     }
                     try { if ($snapshot!==null&&!$snapshot->ownsSnapshot()) $metrics->clearPendingMeasurement();else $metrics->setPending(count($stores[$lane]->load()['pending'])); }
                     catch (\Throwable $ignored) { $metrics->clearPendingMeasurement(); }
-                    $logger->error($out['stop_reason']);$logger->end($metrics,$out['stop_reason']);
+                    $logger->error($out['stop_reason'],null,null,$out['diagnostic']);$logger->end($metrics,$out['stop_reason']);
                     $out['lanes'][$lane]=['stop_reason'=>$out['stop_reason'],'run_id'=>$logger->runId()]+$metrics->summary();
-                } catch (\Throwable $ignored) { $out['log_incomplete']=true; }
+                } catch (\Throwable $ignored) { $out['log_incomplete']=true;$out['finalize_diagnostic']=DiagnosticContext::fromException('runner','finalize',$ignored); }
             }
             if (isset($adaptive)) $out['adaptive']=$adaptive->summary();
             return $out;

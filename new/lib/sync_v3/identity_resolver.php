@@ -3,6 +3,7 @@ declare(strict_types=1);
 namespace SyncV3;
 
 require_once __DIR__ . '/ghl_client.php';
+require_once __DIR__ . '/diagnostics.php';
 
 function identityKey(int $projectId, $id): string
 {
@@ -176,9 +177,10 @@ final class IdentityResolver
             foreach ([$j['total'] ?? null, $j['totalCount'] ?? null, $j['meta']['total'] ?? null, $j['meta']['totalCount'] ?? null] as $total) {
                 if ($total === null) continue;
                 if ((!is_int($total) && !(is_string($total) && ctype_digit($total))) || (int)$total < $count) throw new ApiFailure('invalid_contacts_total');
-                if ((int)$total > $count) return ['ambiguous'=>true, 'contacts'=>[]];
+                if ((int)$total > $count) return ['ambiguous'=>true, 'contacts'=>[], 'detail'=>'additional_contact_pages'];
             }
-            if ($count > 1 || !empty($j['hasMore']) || !empty($j['meta']['hasMore']) || !empty($j['nextPage']) || !empty($j['meta']['nextPage'])) return ['ambiguous'=>true, 'contacts'=>[]];
+            if ($count > 1) return ['ambiguous'=>true, 'contacts'=>[], 'detail'=>'multiple_contact_matches'];
+            if (!empty($j['hasMore']) || !empty($j['meta']['hasMore']) || !empty($j['nextPage']) || !empty($j['meta']['nextPage'])) return ['ambiguous'=>true, 'contacts'=>[], 'detail'=>'additional_contact_pages'];
             foreach ($contacts as $contact) {
                 if (!is_string($contact['id']) || trim($contact['id']) === '') throw new ApiFailure('invalid_contact_row');
                 if (isset($contact['locationId']) && $contact['locationId'] !== $this->locationId) throw new ApiFailure('unexpected_location');
@@ -189,7 +191,7 @@ final class IdentityResolver
                     if ($list===null&&$previous!==null) continue;
                 }
                 $found[$id]=$contact; $matchedValue=$value;
-                if (count($found) > 1) return ['ambiguous'=>true, 'contacts'=>[]];
+                if (count($found) > 1) return ['ambiguous'=>true, 'contacts'=>[], 'detail'=>'different_contact_matches'];
             }
         }
         return ['ambiguous'=>false, 'contacts'=>array_values($found), 'matched_value'=>$matchedValue];
@@ -201,28 +203,31 @@ final class IdentityResolver
         if ($conflict['reasons']) return $this->result('identity_conflict', ['conflict'=>$conflict]);
         $emails = identityEmails($row['emails'] ?? null);
         $phones = identityPhones($row['telefonos'] ?? null);
-        if (!$emails && !$phones) return $this->result('no_identifiers');
+        $counts=['email_candidates'=>count($emails),'phone_candidates'=>count($phones)];
+        if (!$emails && !$phones) return $this->result('no_identifiers',$counts);
         // Preserve V2 email-first policy, but check every email candidate; phone only if all emails miss.
         // Bound worst-case lookups (plus one contact GET) so an item fits the initial historical budget.
-        if (count($emails) + count($phones) > $this->maxSearches) return $this->result('identity_review_required', ['reason'=>'too_many_identifiers']);
+        if (count($emails) + count($phones) > $this->maxSearches) return $this->result('identity_review_required', ['reason'=>'too_many_identifiers']+$counts);
+        $operation='search_email';
         try {
             $matchedBy = 'email';
             $match = $this->search('email', $emails);
-            if ($match['ambiguous']) return $this->result('ambiguous_contact');
+            if ($match['ambiguous']) return $this->result('ambiguous_contact',['lookup_operation'=>$operation,'lookup_detail'=>$match['detail']??null]+$counts);
             if (!$match['contacts']) {
-                $matchedBy = 'phone';
+                $matchedBy = 'phone';$operation='search_phone';
                 $match = $this->search('phone', $phones);
             }
-            if ($match['ambiguous']) return $this->result('ambiguous_contact');
-            if (!$match['contacts']) return $this->result('contact_not_found');
+            if ($match['ambiguous']) return $this->result('ambiguous_contact',['lookup_operation'=>$operation,'lookup_detail'=>$match['detail']??null]+$counts);
+            if (!$match['contacts']) return $this->result('contact_not_found',['lookup_detail'=>'all_identifiers_missed']+$counts);
             $search=$match['contacts'][0];
+            $operation='get_contact';
             $contact=$this->combine($this->ghl->getContact($search['id']),$search);
             $opps=[];
             foreach ($contact['opportunities'] as $opp) {
                 if ($opp['pipelineId']===$this->pipelineId) $opps[]=$opp;
             }
-            if (count($opps) > 1) return $this->result('ambiguous_opportunity');
-            if (!$opps) return $this->result('opportunity_not_found');
+            if (count($opps) > 1) return $this->result('ambiguous_opportunity',['matching_opportunities'=>count($opps)]+$counts);
+            if (!$opps) return $this->result('opportunity_not_found',['matching_opportunities'=>0,'lookup_detail'=>'no_opportunity_in_pipeline']+$counts);
             return $this->result('resolved', ['matched_by'=>$matchedBy, 'matched_value'=>$match['matched_value'], 'contact'=>$contact, 'opportunity'=>$opps[0]]);
         } catch (ApiFailure $e) {
             $decision = 'lookup_error';
@@ -230,7 +235,8 @@ final class IdentityResolver
             elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error','day_changed'],true)) $decision = 'pending';
             elseif ($e->status===429 || in_array($e->reason, ['rate_limit','cooldown_required'], true)) $decision = 'rate_limited';
             elseif (strpos($e->reason, 'invalid_') === 0 || strpos($e->reason, 'unexpected_') === 0) $decision = 'invalid_response';
-            return $this->result($decision, ['reason'=>$e->reason, 'http'=>$e->status, 'retry_after'=>$e->retryAfter]);
+            return $this->result($decision, ['reason'=>$e->reason, 'http'=>$e->status, 'retry_after'=>$e->retryAfter,
+                'diagnostic'=>DiagnosticContext::fromException('lookup',$operation,$e),'lookup_operation'=>$operation]+$counts);
         }
     }
 }

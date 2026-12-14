@@ -114,26 +114,26 @@ final class PriorityCoordinator
     private function ownsLaneIntent():bool {return $this->adaptive!==null?$this->adaptive->hasIntent():$this->intent!==null;}
     public function bindAdaptiveLane(string $lane,ServiceObserver $observer,callable $probe,?callable $recovery=null):void
     { if ($this->adaptive===null) throw new \LogicException('adaptive_session_required');$this->adaptive->bind($lane,$observer,$probe,$recovery); }
-    private function adaptiveCall(callable $fn)
-    { try {return $fn();} catch (\Throwable $e) {$this->poisoned=true;throw new ApiFailure('coordination_error');} }
+    private function adaptiveCall(callable $fn,string $operation)
+    { try {return $fn();} catch (\Throwable $e) {$this->poisoned=true;throw new ApiFailure('coordination_error',0,null,[],$e,$operation);} }
     private function acquireIntent(int $p):array
     {
         if ($this->adaptive===null) {
             if ($this->intent===null) $this->intent=$this->acquireLaneIntent($p);
             return $this->outcome($this->intent===null?'lock_busy':'ready');
         }
-        $s=$this->adaptiveCall(fn()=>$this->adaptive->acquireIntent(Checkpoint::LANES[$p-1],$this->now()));
+        $s=$this->adaptiveCall(fn()=>$this->adaptive->acquireIntent(Checkpoint::LANES[$p-1],$this->now()),'admission');
         return $s==='active'?$this->outcome('ready'):($s==='busy'?$this->outcome('lock_busy'):$this->outcome('priority_yield'));
     }
     private function releaseApi():void
-    { try {if ($this->adaptive!==null) $this->adaptiveCall(fn()=>$this->adaptive->releaseGrant());} finally {self::release($this->apiLock);} }
+    { try {if ($this->adaptive!==null) $this->adaptiveCall(fn()=>$this->adaptive->releaseGrant(),'release_grant');} finally {self::release($this->apiLock);} }
     private function admissionGate():array
     {
         if ($this->adaptive===null) return $this->gate();
         if ($this->apiLock===null||$this->poisoned) throw new ApiFailure('coordination_error');
         if ($this->expired()) return $this->outcome('deadline');
         $now=$this->now();$g=$this->quotaGate($this->state($now),$now);
-        return $g['decision']!=='ready'?$g:$this->adaptiveCall(fn()=>$this->adaptive->openGrant($now));
+        return $g['decision']!=='ready'?$g:$this->adaptiveCall(fn()=>$this->adaptive->openGrant($now),'open_grant');
     }
     // Keep the stable group lock name for duplicate exclusion. In demand-aware
     // mode only ready lane intents take part in API priority arbitration.
@@ -176,13 +176,13 @@ final class PriorityCoordinator
         $path=$this->path('quota.json');
         $base=['schema'=>1,'window_limit'=>$this->policy['window_limit'],'window_seconds'=>$this->policy['window_seconds'],'cooldown_until'=>0,'last_seen'=>$now,'requests'=>[]];
         if (!file_exists($path)) return $base;
-        try { $raw=@file_get_contents($path);if ($raw===false) throw new \RuntimeException();$s=json_decode($raw,true,512,JSON_THROW_ON_ERROR); }
-        catch (\Throwable $e) { throw new ApiFailure('coordination_error'); }
+        try { $raw=@file_get_contents($path);if ($raw===false) throw new \RuntimeException('quota_read_failed');$s=json_decode($raw,true,512,JSON_THROW_ON_ERROR); }
+        catch (\Throwable $e) { throw new ApiFailure('coordination_error',0,null,[],$e instanceof \JsonException?new \RuntimeException('quota_json_invalid',0,$e):$e,'quota_read'); }
         if (!is_array($s)||array_diff_key($base,$s)||array_diff_key($s,$base)||$s['schema']!==1||$s['window_limit']!==$base['window_limit']||$s['window_seconds']!==$base['window_seconds']||
-            !is_int($s['last_seen'])||$s['last_seen']<0||$s['last_seen']>$now||!is_int($s['cooldown_until'])||$s['cooldown_until']<0||!is_array($s['requests'])||!isList($s['requests'])||count($s['requests'])>$base['window_limit']) throw new ApiFailure('coordination_error');
+            !is_int($s['last_seen'])||$s['last_seen']<0||$s['last_seen']>$now||!is_int($s['cooldown_until'])||$s['cooldown_until']<0||!is_array($s['requests'])||!isList($s['requests'])||count($s['requests'])>$base['window_limit']) throw new ApiFailure('coordination_error',0,null,[],new \RuntimeException('quota_state_invalid'),'quota_read');
         $previous=-1;
         foreach ($s['requests'] as $ts) {
-            if (!is_int($ts)||$ts<0||$ts<$previous||$ts>$s['last_seen']) throw new ApiFailure('coordination_error');
+            if (!is_int($ts)||$ts<0||$ts<$previous||$ts>$s['last_seen']) throw new ApiFailure('coordination_error',0,null,[],new \RuntimeException('quota_timestamp_invalid'),'quota_read');
             $previous=$ts;
         }
         // Whole-second timestamps: keep the boundary second conservatively.
@@ -242,7 +242,7 @@ final class PriorityCoordinator
         if ($this->expired()) return $this->outcome('deadline');
         if ($this->adaptive===null&&($p=$this->higher($this->priority))!==null) return $this->outcome('priority_yield',$p);
         $now=$this->now();$g=$this->quotaGate($this->state($now),$now);
-        return $this->adaptive===null||$g['decision']!=='ready'?$g:$this->adaptiveCall(fn()=>$this->adaptive->gate($now));
+        return $this->adaptive===null||$g['decision']!=='ready'?$g:$this->adaptiveCall(fn()=>$this->adaptive->gate($now),'reserve');
     }
     // B2a: only the caller's pre-record gate may suspend an admitted lane.
     // No record/HTTP operation is in flight. The project snapshot and ready
@@ -314,7 +314,7 @@ final class PriorityCoordinator
     public function mayContinue():bool
     {
         if ($this->apiLock===null||$this->poisoned) throw new ApiFailure('coordination_error');
-        return $this->adaptive!==null?$this->adaptiveCall(fn()=>$this->adaptive->gate($this->now()))['decision']==='ready':$this->higher($this->priority)===null;
+        return $this->adaptive!==null?$this->adaptiveCall(fn()=>$this->adaptive->gate($this->now()),'reserve')['decision']==='ready':$this->higher($this->priority)===null;
     }
     public function budget(int $limit, ?callable $beforeRequest=null):RequestBudget
     {
@@ -415,7 +415,7 @@ final class PriorityCoordinator
         $now=$this->now();$s=$this->state($now);$g=$this->quotaGate($s,$now);
         if ($g['decision']!=='ready') throw new ApiFailure($g['decision'],0,$g['retry_after']);
         if ($this->adaptive!==null) {
-            $a=$this->adaptiveCall(fn()=>$this->adaptive->gate($now,true));
+            $a=$this->adaptiveCall(fn()=>$this->adaptive->gate($now,true),'reserve');
             if ($a['decision']!=='ready') throw new ApiFailure($a['decision'],0,$a['retry_after']);
         }
         $s['requests'][]=$now;

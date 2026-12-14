@@ -122,7 +122,8 @@ final class StageEngine
         elseif ($e->status===0 && in_array($e->reason,['priority_yield','deadline','coordination_error','day_changed'],true)) $d='pending';
         elseif ($e->status===429 || in_array($e->reason,['rate_limit','cooldown_required'],true)) $d='rate_limited';
         elseif (strpos($e->reason,'invalid_')===0 || strpos($e->reason,'unexpected_')===0) $d='invalid_response';
-        return ['decision'=>$d,'reason'=>$e->reason,'stop_reason'=>$e->reason,'http'=>$e->status,'retry_after'=>$e->retryAfter];
+        return ['decision'=>$d,'reason'=>$e->reason,'stop_reason'=>$e->reason,'http'=>$e->status,'retry_after'=>$e->retryAfter,
+            'diagnostic'=>DiagnosticContext::fromException('reconciliation','stage',$e)];
     }
     private static function base(): array
     {
@@ -186,6 +187,7 @@ final class StageEngine
             return ['decision'=>$r['fully_synced']?'changed':'verification_required']+$r;
         } catch (ApiFailure $e) {
             $r['stop_reason']=$e->reason;$r['http']=$e->status;$r['retry_after']=$e->retryAfter;
+            $r['diagnostic']=DiagnosticContext::fromException('reconciliation','post_write_verify',$e);
             return ['decision'=>'verification_required']+$r;
         }
     }
