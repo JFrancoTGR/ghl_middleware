@@ -8,8 +8,9 @@ declare (strict_types = 1);
  * Resolver usuario GHL -> operador SendPulse mediante mapa fijo.
  * Crear/encontrar contacto SP -> asignar operador -> enviar plantilla.
  *
- * En horario: wa_bienvenida_correccion_1 (nombre, asesor, desarrollo).
- * Fuera de horario: mantiene las plantillas OOO por proyecto y sus PDF.
+ * Bienvenida: wa_bienvenida_correccion_1 (nombre, asesor, desarrollo).
+ * GHL decide el horario y activa el webhook independiente de fuera de horario.
+ * Este endpoint solo envia la bienvenida normal y encola su reactivacion.
  *
  * Seguridad: desactivado por defecto; requiere SP_OUTBOUND_V2_LIVE_ENABLED=1
  * para ejecutar escrituras reales. Storage y logs aislados de V1.
@@ -55,91 +56,6 @@ const GHL_TO_SENDPULSE_OPERATOR = [
 ];
 
 const BUSINESS_TIMEZONE   = 'America/Mexico_City';
-const BUSINESS_HOUR_START = '09:00';
-const BUSINESS_HOUR_END   = '19:00';
-
-/**
- * Plantillas OOO aprobadas por proyecto.
- *
- * Nota:
- * - Las plantillas OOO NO tienen botones.
- * - El header document requiere link + filename en runtime.
- * - El body usa parameter_name = proyecto_interes.
- */
-const SP_OOO_TEMPLATES_BY_PROJECT = [
-    'SENNSE JUAREZ'      => [
-        'template'      => 'flujo_lead_ooo_juarez',
-        'project_label' => 'SENNSE JUAREZ',
-        'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/080426_PDV_SENNSE_JUAREZ.pdf',
-        'pdf_filename'  => '080426_PDV_SENNSE_JUAREZ.pdf',
-    ],
-
-    'COVA CHILPANCINGO'  => [
-        'template'      => 'flujo_lead_ooo_chilpancingo',
-        'project_label' => 'COVA CHILPANCINGO',
-        'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/200226_PDV_COVA_CHILPANCINGO..pdf',
-        'pdf_filename'  => '200226_PDV_COVA_CHILPANCINGO.pdf',
-    ],
-
-    'SENNSE LIVERPOOL'   => [
-        'template'      => 'flujo_lead_ooo_liverpool',
-        'project_label' => 'SENNSE LIVERPOOL',
-        'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/220226_PDV_LIVERPOOL.pdf',
-        'pdf_filename'  => '220226_PDV_LIVERPOOL.pdf',
-    ],
-
-    'SENNSE TABACALERA'  => [
-        'template'      => 'flujo_lead_ooo_tabacalera',
-        'project_label' => 'SENNSE TABACALERA',
-        'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/220226_PDV_TABACALERA.pdf',
-        'pdf_filename'  => '220226_PDV_TABACALERA.pdf',
-    ],
-
-    'SENNSE HAMBURGO'    => [
-        'template'      => 'flujo_lead_ooo_hamburgo',
-        'project_label' => 'SENNSE HAMBURGO',
-        'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/240626_PDV_HAMBURGO.pdf',
-        'pdf_filename'  => '240626_PDV_HAMBURGO.pdf',
-    ],
-
-    'SENNSE VASCONCELOS' => [
-        'template'      => 'flujo_lead_ooo_vasconcelos',
-        'project_label' => 'SENNSE VASCONCELOS',
-        'pdf_url'       => 'https://fm.sendpul.se/68a4b23958acc5869480fa46b78dc9e58780312/chatbots/flows/ipade2026/260626_PDV_VASCONCELOS.pdf',
-        'pdf_filename'  => '260626_PDV_VASCONCELOS.pdf',
-    ],
-];
-
-/**
- * Aliases defensivos para evitar fallos por acentos, nombres cortos o variaciones del payload.
- */
-const SP_PROJECT_ALIASES = [
-    'SENNSE JUAREZ'      => 'SENNSE JUAREZ',
-    'SENNSE JUÁREZ'      => 'SENNSE JUAREZ',
-    'JUAREZ'             => 'SENNSE JUAREZ',
-    'JUÁREZ'             => 'SENNSE JUAREZ',
-
-    'COVA CHILPANCINGO'  => 'COVA CHILPANCINGO',
-    'CHILPANCINGO'       => 'COVA CHILPANCINGO',
-
-    'SENNSE LIVERPOOL'   => 'SENNSE LIVERPOOL',
-    'LIVERPOOL'          => 'SENNSE LIVERPOOL',
-
-    'SENNSE TABACALERA'  => 'SENNSE TABACALERA',
-    'TABACALERA'         => 'SENNSE TABACALERA',
-
-    'SENNSE HAMBURGO'    => 'SENNSE HAMBURGO',
-    'HAMBURGO'           => 'SENNSE HAMBURGO',
-
-    'SENNSE VASCONCELOS' => 'SENNSE VASCONCELOS',
-    'VASCONCELOS'        => 'SENNSE VASCONCELOS',
-];
-
-/**
- * Para evitar reactivaciones automáticas contradictorias fuera de horario,
- * por defecto solo se agregan al storage los envíos normales.
- */
-const QUEUE_REACTIVATION_FOR_OOO = false;
 
 $logDir  = __DIR__ . '/logs';
 $logFile = $logDir . '/sendpulse_outbound_v2.log';
@@ -185,43 +101,16 @@ function normalize_phone(?string $phone): string
     return $phone;
 }
 
-function normalize_project_key(string $project): string
+// Contexto temporal exclusivamente de auditoria; no decide que plantilla enviar.
+function get_business_audit_context(?DateTimeImmutable $now = null): array
 {
-    $project = trim($project);
-    $project = preg_replace('/\s+/', ' ', $project) ?? $project;
-    $project = strtoupper($project);
-
-    return $project;
-}
-
-function canonical_project_key(string $project): string
-{
-    $key = normalize_project_key($project);
-
-    return SP_PROJECT_ALIASES[$key] ?? $key;
-}
-
-function resolve_ooo_project_config(string $proyectoInteres): ?array
-{
-    $canonicalKey = canonical_project_key($proyectoInteres);
-
-    return SP_OOO_TEMPLATES_BY_PROJECT[$canonicalKey] ?? null;
-}
-
-function get_business_hours_context(?DateTimeImmutable $now = null): array
-{
-    $now = $now ?? new DateTimeImmutable('now', new DateTimeZone(BUSINESS_TIMEZONE));
-
-    $localTime       = $now->format('H:i');
-    $isBusinessHours = $localTime >= BUSINESS_HOUR_START && $localTime < BUSINESS_HOUR_END;
+    $now = ($now ?? new DateTimeImmutable('now', new DateTimeZone(BUSINESS_TIMEZONE)))
+        ->setTimezone(new DateTimeZone(BUSINESS_TIMEZONE));
 
     return [
-        'is_business_hours' => $isBusinessHours,
-        'timezone'          => BUSINESS_TIMEZONE,
-        'local_datetime'    => $now->format(DateTimeInterface::ATOM),
-        'local_time'        => $localTime,
-        'window_start'      => BUSINESS_HOUR_START,
-        'window_end'        => BUSINESS_HOUR_END,
+        'timezone'       => BUSINESS_TIMEZONE,
+        'local_datetime' => $now->format(DateTimeInterface::ATOM),
+        'local_time'     => $now->format('H:i'),
     ];
 }
 
@@ -411,45 +300,6 @@ function build_normal_template_payload(
     ];
 }
 
-function build_ooo_template_payload(string $phone, array $config): array
-{
-    return [
-        'bot_id'   => SP_BOT_ID,
-        'phone'    => $phone,
-        'template' => [
-            'name'       => $config['template'],
-            'language'   => [
-                'policy' => 'deterministic',
-                'code'   => SP_TEMPLATE_LANG,
-            ],
-            'components' => [
-                [
-                    'type'       => 'body',
-                    'parameters' => [
-                        [
-                            'type'           => 'text',
-                            'text'           => $config['project_label'],
-                            'parameter_name' => 'proyecto_interes',
-                        ],
-                    ],
-                ],
-                [
-                    'type'       => 'header',
-                    'parameters' => [
-                        [
-                            'type'     => 'document',
-                            'document' => [
-                                'link'     => $config['pdf_url'],
-                                'filename' => $config['pdf_filename'],
-                            ],
-                        ],
-                    ],
-                ],
-            ],
-        ],
-    ];
-}
-
 function write_reactivation_storage(
     string $spSubscriberId,
     string $contactId,
@@ -608,16 +458,14 @@ try {
         $fullName = trim((string) ($ghlContact['name'] ?? $firstName));
     }
 
-    $businessContext = get_business_hours_context();
-    $isBusinessHours = (bool) $businessContext['is_business_hours'];
-    $firstTouchMode  = $isBusinessHours ? 'normal' : 'ooo';
+    $businessContext = get_business_audit_context();
+    $firstTouchMode  = 'normal';
 
     write_log(
         "VALIDATED contact_id={$contactId} phone={$phone} first_name={$firstName} proyecto={$proyectoInteres} " .
         'bot_id=' . SP_BOT_ID .
         ' business_timezone=' . $businessContext['timezone'] .
-        ' business_local_datetime=' . $businessContext['local_datetime'] .
-        ' is_business_hours=' . ($isBusinessHours ? '1' : '0')
+        ' business_local_datetime=' . $businessContext['local_datetime']
     );
 
     /*
@@ -626,9 +474,6 @@ try {
     |--------------------------------------------------------------------------
     */
     $tags = ['ghl_lead'];
-    if (! $isBusinessHours) {
-        $tags[] = 'wa_ooo_first_touch';
-    }
 
     $contactPayload = [
         'phone'     => $phone,
@@ -751,42 +596,13 @@ try {
     |--------------------------------------------------------------------------
     | 3) SEND TEMPLATE
     |--------------------------------------------------------------------------
-    | Horario laboral MX centro:
-    |   - Envía wa_bienvenida_correccion_1 (nombre, asesor, desarrollo).
-    |
-    | Fuera de horario MX centro:
-    |   - Envía template OOO por proyecto.
-    |   - Sin botones y sin to_chain_id.
-    |   - Header document con PDF correspondiente al proyecto.
+    | Unica plantilla de bienvenida: wa_bienvenida_correccion_1.
+    | La decision de horario y la comunicacion correspondiente son externas.
     |--------------------------------------------------------------------------
     */
-    $templateMode = 'normal';
-    $templateName = SP_TEMPLATE_NAME;
-    $oooConfig    = null;
-
-    if ($isBusinessHours) {
-        $templatePayload = build_normal_template_payload($phone, $firstName, $advisor['name'], $proyectoInteres);
-        $templateMode    = 'normal';
-        $templateName    = SP_TEMPLATE_NAME;
-    } else {
-        $oooConfig = resolve_ooo_project_config($proyectoInteres);
-
-        if (! $oooConfig) {
-            write_log(
-                'OOO CONFIG NOT FOUND proyecto=' . $proyectoInteres .
-                ' canonical=' . canonical_project_key($proyectoInteres) .
-                '; falling back to normal template'
-            );
-
-            $templatePayload = build_normal_template_payload($phone, $firstName, $advisor['name'], $proyectoInteres);
-            $templateMode    = 'normal_fallback_no_ooo_config';
-            $templateName    = SP_TEMPLATE_NAME;
-        } else {
-            $templatePayload = build_ooo_template_payload($phone, $oooConfig);
-            $templateMode    = 'ooo';
-            $templateName    = (string) $oooConfig['template'];
-        }
-    }
+    $templateMode    = $firstTouchMode;
+    $templateName    = SP_TEMPLATE_NAME;
+    $templatePayload = build_normal_template_payload($phone, $firstName, $advisor['name'], $proyectoInteres);
 
     write_log(
         'TEMPLATE MODE=' . $templateMode .
@@ -826,34 +642,23 @@ try {
     |--------------------------------------------------------------------------
     | 4) ESCRIBIR EN STORAGE DE REACTIVACIÓN (V2 INDEPENDIENTE)
     |--------------------------------------------------------------------------
-    | Solo se ejecuta si la plantilla fue entregada exitosamente.
-    |
-    | Por seguridad operativa, los envíos OOO no se encolan para reactivación
-    | automática salvo que QUEUE_REACTIVATION_FOR_OOO = true.
+    | Solo se ejecuta despues de una respuesta HTTP 2xx de la API de plantilla.
     |--------------------------------------------------------------------------
     */
-    $shouldQueueReactivation = $templateMode === 'normal' || QUEUE_REACTIVATION_FOR_OOO;
-
-    if ($shouldQueueReactivation) {
-        write_reactivation_storage(
-            (string) $spSubscriberId,
-            $contactId,
-            $phone,
-            $email,
-            $firstName,
-            $proyectoInteres,
-            $templateMode,
-            $businessContext
-        );
-    } else {
-        write_log("STORAGE SKIPPED sp_subscriber_id={$spSubscriberId} template_mode={$templateMode} reason=ooo_not_queued");
-    }
+    write_reactivation_storage(
+        (string) $spSubscriberId,
+        $contactId,
+        $phone,
+        $email,
+        $firstName,
+        $proyectoInteres,
+        $templateMode,
+        $businessContext
+    );
 
     respond(200, [
         'success'             => true,
-        'message'             => $shouldQueueReactivation
-            ? 'Subscriber registered, template sent and queued for reactivation'
-            : 'Subscriber registered and OOO template sent without reactivation queue',
+        'message'             => 'Subscriber registered, template sent and queued for reactivation',
         'contact_id'          => $contactId,
         'normalized_phone'    => $phone,
         'first_name'          => $firstName,
@@ -866,7 +671,7 @@ try {
         'advisor_name'        => $advisor['name'],
         'sp_operator_id'      => $advisor['operator_id'],
         'operator_assigned'   => true,
-        'queued_reactivation' => $shouldQueueReactivation,
+        'queued_reactivation' => true,
         'business_context'    => $businessContext,
         'template_response'   => $templateResp['decoded'] ?? $templateResp['body'],
     ]);
